@@ -36,12 +36,10 @@ const TASK_SUBSECTIONS = [
   { key: "shoot", label: "撮影待ち" },
   { key: "edit_instructions", label: "編集指示待ち" },
   { key: "cut", label: "①カット待ち" },
-  { key: "telop", label: "②テロップ待ち" },
-  { key: "animation", label: "③アニメーション・演出待ち" },
-  { key: "sfx", label: "④効果音・BGM待ち" },
-  { key: "check", label: "⑤最終チェック待ち" },
-  { key: "caption", label: "⑥キャプション作成待ち" },
-  { key: "post", label: "⑦投稿待ち" },
+  { key: "draft", label: "②初稿待ち" },
+  { key: "check", label: "③チェック待ち" },
+  { key: "clientcheck", label: "クライアントの確認待ち" },
+  { key: "post", label: "④投稿待ち" },
   { key: "posted", label: "投稿完了一覧（直近1ヶ月）" },
 ];
 
@@ -54,42 +52,13 @@ const ROLES = [
   { key: "sns", label: "SNS運用担当", color: "red", icon: Send },
 ];
 const SELECTABLE_ROLES = ROLES.filter(r => r.key !== "admin");
-const EDIT_WORKLOAD_OPTIONS = [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4];
-const WORK_MODE_OPTIONS = [
-  { key: "solo", label: "一括編集（全工程を1人が担当）", desc: "1人の担当者がすべての工程を行い、全工程完了後に初稿チェックを1回だけ行います。" },
-  { key: "team", label: "分業（工程ごとに担当者・チェック）", desc: "工程ごとに担当者を割り当て、各工程完了後にチェック（合格／修正依頼）を行います。" },
-];
-const EDIT_ROLE_FIELDS = [
-  { key: "cutEditorId", label: "①カット" },
-  { key: "telopEditorId", label: "②テロップ" },
-  { key: "animationEditorId", label: "③アニメーション・演出" },
-  { key: "sfxEditorId", label: "④効果音・BGM" },
-];
-const editRolesForReel = (reel) => {
-  const required = reel?.requiredRoles && reel.requiredRoles.length > 0 ? reel.requiredRoles : EDIT_ROLE_FIELDS.map(f => f.key);
-  return EDIT_ROLE_FIELDS.filter(f => required.includes(f.key));
-};
-const DONE_KEY_FOR_ROLE = { cutEditorId: "cutDone", telopEditorId: "telopDone", animationEditorId: "animationDone", sfxEditorId: "sfxDone" };
-const SUBMITTED_KEY_FOR_ROLE = { cutEditorId: "cutSubmitted", telopEditorId: "telopSubmitted", animationEditorId: "animationSubmitted", sfxEditorId: "sfxSubmitted" };
-const STAGE_KEY_FOR_ROLE = { cutEditorId: "cut", telopEditorId: "telop", animationEditorId: "animation", sfxEditorId: "sfx" };
-// 工程ごとに「その工程の合否をチェックする担当者」を個別に指定できるようにするためのキー
-const CHECKER_KEY_FOR_ROLE = { cutEditorId: "cutCheckerId", telopEditorId: "telopCheckerId", animationEditorId: "animationCheckerId", sfxEditorId: "sfxCheckerId" };
-// STAGE_KEY_FOR_ROLE（roleKey→"cut"等）の逆引き（"cut"等→roleKey）
-const ROLE_KEY_FOR_STAGE = Object.fromEntries(Object.entries(STAGE_KEY_FOR_ROLE).map(([roleKey, stage]) => [stage, roleKey]));
-// 修正履歴1件（rv）から、その依頼を出した「依頼者」の担当者IDを求める
-// rv.stage がある（①②③④の工程別修正）場合はその工程のチェック担当、無い（⑤最終チェックの修正）場合は⑤最終チェック担当を返す
-const revisionRequesterId = (reel, rv) => {
-  if (rv?.stage && ROLE_KEY_FOR_STAGE[rv.stage]) return reel[CHECKER_KEY_FOR_ROLE[ROLE_KEY_FOR_STAGE[rv.stage]]] || "";
-  return reel?.editorSecondaryId || "";
-};
-// 修正履歴1件（rv）の rv.stage を、クライアント管理の「編集フィードバック」欄などで表示する日本語ラベルに変換する
-// rv.stage が無い場合（⑤最終チェックの修正）は「⑤最終チェック」を返す
-const REVISION_STAGE_LABEL = { cut: "①カット", telop: "②テロップ", animation: "③アニメーション・演出", sfx: "④効果音・BGM" };
-const revisionStageLabel = (rv) => REVISION_STAGE_LABEL[rv?.stage] || "⑤最終チェック";
+// AI社員（実在スタッフではない、①カット・②初稿のみ選択できる仮想担当者）の固定ID。
+// profilesテーブルに同じidで1行だけ登録しておく必要がある（supabase/schema.sqlの移行SQLを参照）。
+const AI_STAFF_ID = "00000000-0000-4000-8000-0000000000a1";
 
 // 実績の集計基準日：動画制作管理に「登録した年月」ではなく、スタッフが予定表（スケジュール）に登録した
 // 着手日・完了日（未入力なら開始日）を基準に、その工程がどの月の実績になるかを判定する。
-// スケジュールが登録されていない場合や、スケジュール機能のない工程（⑥⑦）は、実際の完了日→登録年月の順にフォールバックする。
+// スケジュールが登録されていない場合や、スケジュール機能のない工程（④投稿）は、実際の完了日→登録年月の順にフォールバックする。
 function stageMonthFromSchedule(reel, editTask, calendarEvents) {
   const ev = (calendarEvents || []).find(e => e.type === "edit" && e.editTask === editTask && e.reelIds && e.reelIds.length === 1 && e.reelIds[0] === reel.id);
   const d = ev && (ev.endDate || ev.startDate);
@@ -101,41 +70,36 @@ function shootMonthFromSchedule(reel, staffId, calendarEvents) {
   return (d ? d.slice(0, 7) : "") || reel.yearMonth || "";
 }
 
-// 経理管理「スタッフ実績集計」で使う、①〜⑦それぞれの工程の定義（工数は使わず、完了1件ごとに定額の単価を適用する）
+// 経理管理「スタッフ実績集計」で使う、①〜④それぞれの工程の定義（工数は使わず、完了1件ごとに定額の単価を適用する）
 // roleGetter(reel): その工程の担当者IDを返す関数 / test(reel): その工程が完了しているかどうか
 // monthOf(reel, calendarEvents): その工程の実績を計上する年月（スケジュールの着手・完了日が基準。無ければ実際の完了日→登録年月）
 // rateKey: payRatesの中の対応する単価項目（nullなら単価計算の対象外・件数のみ集計）
 const STAFF_TASK_STAGES = [
-  {
-    key: "solo", label: "一括編集①②③④", modeLabel: "一括編集", rateKey: "soloRate", projectRateKey: "soloUnitPay",
-    roleGetter: r => EDIT_ROLE_FIELDS.map(f => r[f.key]).find(Boolean) || "",
-    test: r => r.workMode === "solo" && editRolesForReel(r).length > 0 && editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]),
-    monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "all", calendarEvents),
-  },
-  { key: "cut", label: "①カット", modeLabel: "分業", rateKey: "cutRate", projectRateKey: "cutUnitPay", roleGetter: r => r.cutEditorId || "", test: r => r.workMode !== "solo" && !!r.cutDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "cut", calendarEvents) },
-  { key: "telop", label: "②テロップ", modeLabel: "分業", rateKey: "telopRate", projectRateKey: "telopUnitPay", roleGetter: r => r.telopEditorId || "", test: r => r.workMode !== "solo" && !!r.telopDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "telop", calendarEvents) },
-  { key: "animation", label: "③アニメーション・演出", modeLabel: "分業", rateKey: "animationRate", projectRateKey: "animationUnitPay", roleGetter: r => r.animationEditorId || "", test: r => r.workMode !== "solo" && !!r.animationDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "animation", calendarEvents) },
-  { key: "sfx", label: "④効果音・BGM", modeLabel: "分業", rateKey: "sfxRate", projectRateKey: "sfxUnitPay", roleGetter: r => r.sfxEditorId || "", test: r => r.workMode !== "solo" && !!r.sfxDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "sfx", calendarEvents) },
-  { key: "check", label: "⑤最終チェック", modeLabel: "", rateKey: "checkRate", projectRateKey: "checkUnitPay", roleGetter: r => r.editorSecondaryId || "", test: r => !!r.checkSubmitted, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "check", calendarEvents) },
-  { key: "caption", label: "⑥完成動画・キャプション作成", modeLabel: "", rateKey: "captionRate", roleGetter: r => r.captionAssigneeId || "", test: r => !!r.captionDone, monthOf: (r) => (r.captionDoneAt ? r.captionDoneAt.slice(0, 7) : (r.yearMonth || "")) },
-  { key: "post", label: "⑦投稿", modeLabel: "", rateKey: "postRate", roleGetter: r => r.postAssigneeId || "", test: r => r.completedStages >= 5, monthOf: (r) => (r.postedDate ? r.postedDate.slice(0, 7) : (r.yearMonth || "")) },
+  { key: "cut", label: "①カット", rateKey: "cutRate", projectRateKey: "cutUnitPay", roleGetter: r => r.cutEditorId || "", test: r => !!r.cutDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "cut", calendarEvents) },
+  { key: "draft", label: "②初稿", rateKey: "draftRate", projectRateKey: "draftUnitPay", roleGetter: r => r.draftAssigneeId || "", test: r => !!r.draftDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "draft", calendarEvents) },
+  { key: "check", label: "③チェック", rateKey: "checkRate", projectRateKey: "checkUnitPay", roleGetter: r => r.editorSecondaryId || "", test: r => !!r.checkSubmitted, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "check", calendarEvents) },
+  { key: "post", label: "④投稿", rateKey: "postRate", roleGetter: r => r.postAssigneeId || "", test: r => r.completedStages >= 5, monthOf: (r) => (r.postedDate ? r.postedDate.slice(0, 7) : (r.yearMonth || "")) },
 ];
 // 経理管理を担当区分（ディレクター／動画編集者／撮影者／SNS運用担当）ごとのタブに分けるための、区分別の対象工程一覧
-// ・動画編集者：①〜④のみ（⑤最終チェックの実績は編集者の項目には計上しない）
-// ・ディレクター：⑤最終チェック＋⑥完成動画・キャプション作成（⑥はディレクターが担当した場合のみここに計上される）
-// ・SNS運用担当：⑥完成動画・キャプション作成＋⑦投稿（⑥はSNS運用担当が担当した場合のみここに計上される）
-const EDITOR_STAGES = STAFF_TASK_STAGES.filter(s => ["solo", "cut", "telop", "animation", "sfx"].includes(s.key));
-const DIRECTOR_STAGES = STAFF_TASK_STAGES.filter(s => ["check", "caption"].includes(s.key));
-const SNS_STAGES = STAFF_TASK_STAGES.filter(s => ["caption", "post"].includes(s.key));
+// ・動画編集者：①②のみ（③チェックの実績は編集者の項目には計上しない）
+// ・ディレクター：③チェックのみ
+// ・SNS運用担当：④投稿のみ（報酬は発生しない）
+const EDITOR_STAGES = STAFF_TASK_STAGES.filter(s => ["cut", "draft"].includes(s.key));
+const DIRECTOR_STAGES = STAFF_TASK_STAGES.filter(s => s.key === "check");
+const SNS_STAGES = STAFF_TASK_STAGES.filter(s => s.key === "post");
+// 経理管理の報酬集計で実際に使う工程（報酬が発生するのは撮影・①カット・②初稿・③チェックのみで、
+// ④投稿には報酬が発生しないため、経理管理の自動集計・PDF出力からは除外する）
+const PAID_DIRECTOR_STAGES = DIRECTOR_STAGES;
+const PAID_SNS_STAGES = [];
 const emptyPayRate = (ym) => ({
   yearMonth: ym,
-  soloRate: "", cutRate: "", telopRate: "", animationRate: "", sfxRate: "",
+  cutRate: "", draftRate: "",
   checkRate: "", directorHourlyRate: "",
   shootRate: "", shootProjectRate: "",
-  captionRate: "", postRate: "",
+  postRate: "",
 });
 
-// 通知設定（現状は「⑤最終チェック待ちになった時の通知メール宛先」のみ）。id は固定で "default" の1行だけを使う
+// 通知設定（現状は「③チェック待ちになった時の通知メール宛先」のみ）。id は固定で "default" の1行だけを使う
 const emptyNotificationSettings = () => ({ id: "default", checkNotifyEmails: [] });
 
 // 経理管理・自分の実績ページの「対象月」選択肢一覧。動画制作管理の登録月だけでなく、スケジュールの着手日・完了日や
@@ -181,7 +145,7 @@ function computeStaffSummaries(reels, clients, users, rate, stagesToShow, staffF
       const summary = ensure(u);
       if (!summary.byStage[stage.key]) summary.byStage[stage.key] = { label: stage.label, hasRate: !!stage.rateKey, count: 0, amount: 0, items: [] };
       // この案件専用に単価が指定されていれば（統括管理者が経理管理ページで案件ごとに個別設定）それを優先し、
-      // 未入力の場合はその月に設定された単価をそのまま使う（動画編集①〜④・一括編集のみ案件別の単価指定に対応）
+      // 未入力の場合はその月に設定された単価をそのまま使う（動画編集①②のみ案件別の単価指定に対応）
       const projectRaw = stage.projectRateKey ? r[stage.projectRateKey] : "";
       const hasProjectOverride = projectRaw !== undefined && projectRaw !== null && String(projectRaw).trim() !== "";
       const amount = hasProjectOverride ? (parseFloat(projectRaw) || 0) : (stage.rateKey ? (parseFloat(rate[stage.rateKey]) || 0) : 0);
@@ -198,50 +162,11 @@ function computeStaffSummaries(reels, clients, users, rate, stagesToShow, staffF
   return Object.values(staffSummaries).sort((a, b) => (a.user.name || "").localeCompare(b.user.name || "", "ja"));
 }
 
-// 経理管理「動画編集者実績集計」の「登録済みの案件から選択」欄で使う一覧。
-// computeStaffSummariesとは違い、①〜④・一括編集の各工程が完了しているかどうかに関わらず、
-// その月に動画制作管理へ登録された（year_monthが一致する）案件をすべて対象に含める
-// （編集がまだ終わっていない案件にも、登録された時点で単価を設定できるようにするため）。
-function buildEditPriceItems(reels, clients, users, rate, effectiveMonth) {
-  const items = [];
-  (reels || []).filter(r => (r.yearMonth || "") === effectiveMonth).forEach(r => {
-    const c = clients.find(x => x.id === r.clientId);
-    EDITOR_STAGES.forEach(stage => {
-      let applicable = false;
-      let staffId = "";
-      let done = false;
-      if (stage.key === "solo") {
-        applicable = (r.workMode || "team") === "solo";
-        staffId = EDIT_ROLE_FIELDS.map(f => r[f.key]).find(Boolean) || "";
-        done = editRolesForReel(r).length > 0 && editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]);
-      } else {
-        const roleFieldKey = ROLE_KEY_FOR_STAGE[stage.key];
-        applicable = (r.workMode || "team") !== "solo" && editRolesForReel(r).some(f => f.key === roleFieldKey);
-        staffId = r[roleFieldKey] || "";
-        done = !!r[DONE_KEY_FOR_ROLE[roleFieldKey]];
-      }
-      if (!applicable) return;
-      const u = users.find(x => x.id === staffId);
-      const raw = r[stage.projectRateKey];
-      const hasOverride = raw !== undefined && raw !== null && String(raw).trim() !== "";
-      items.push({
-        reelId: r.id, projectRateKey: stage.projectRateKey, clientId: r.clientId || "",
-        client: c?.companyName || "（クライアント不明）", theme: r.theme || "テーマ未設定", stageLabel: stage.label,
-        userId: staffId, userName: u ? u.name : "未アサイン",
-        unitPayRaw: hasOverride ? String(raw) : "",
-        amount: hasOverride ? (parseFloat(raw) || 0) : (parseFloat(rate[stage.rateKey]) || 0),
-        done,
-      });
-    });
-  });
-  return items;
-}
-
-// 経理管理の新しい「報酬単価設定」ページで使う一覧。動画編集（①〜④・一括編集）に加えて、⑤最終チェックも対象に含める。
-// buildEditPriceItemsとは違い、特定の月だけに絞らず、動画制作管理に登録されている全案件を対象にする
+// 経理管理の「報酬単価設定」ページで使う一覧。動画編集（①②）に加えて、③チェックも対象に含める。
+// 特定の月だけに絞らず、動画制作管理に登録されている全案件を対象にする
 // （ページ側で月・クライアント・担当者で自由に絞り込めるようにするため）。各案件の「登録月」に対応する
 // payRatesの設定を、単価未入力時の既定値として参照する。
-const RATE_SETTING_STAGES = [...EDITOR_STAGES, STAFF_TASK_STAGES.find(s => s.key === "check")];
+const RATE_SETTING_STAGES = STAFF_TASK_STAGES.filter(s => ["cut", "draft", "check"].includes(s.key));
 function buildRateSettingItems(reels, clients, users, payRates) {
   const items = [];
   (reels || []).forEach(r => {
@@ -249,24 +174,10 @@ function buildRateSettingItems(reels, clients, users, payRates) {
     const ym = r.yearMonth || "";
     const rate = payRates.find(p => p.yearMonth === ym) || emptyPayRate(ym);
     RATE_SETTING_STAGES.forEach(stage => {
-      let applicable = false;
-      let staffId = "";
-      let done = false;
-      if (stage.key === "solo") {
-        applicable = (r.workMode || "team") === "solo";
-        staffId = EDIT_ROLE_FIELDS.map(f => r[f.key]).find(Boolean) || "";
-        done = editRolesForReel(r).length > 0 && editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]);
-      } else if (stage.key === "check") {
-        applicable = true;
-        staffId = r.editorSecondaryId || "";
-        done = !!r.checkSubmitted;
-      } else {
-        const roleFieldKey = ROLE_KEY_FOR_STAGE[stage.key];
-        applicable = (r.workMode || "team") !== "solo" && editRolesForReel(r).some(f => f.key === roleFieldKey);
-        staffId = r[roleFieldKey] || "";
-        done = !!r[DONE_KEY_FOR_ROLE[roleFieldKey]];
-      }
-      if (!applicable) return;
+      const staffId = stage.roleGetter(r);
+      const done = stage.test(r);
+      // AI社員が担当した工程は報酬が発生しないため、単価設定の対象から除外する
+      if (staffId === AI_STAFF_ID) return;
       const u = users.find(x => x.id === staffId);
       const raw = r[stage.projectRateKey];
       const hasOverride = raw !== undefined && raw !== null && String(raw).trim() !== "";
@@ -290,7 +201,6 @@ const emptyShootLog = (staffId, ym) => ({ id: uid("shootlog"), staffId, yearMont
 // reels は月で絞り込まず全件渡す。①案件別報酬は撮影のスケジュール（予定表）の着手日・完了日を基準に対象月を判定し、
 // ②手入力ログは登録された撮影日（未入力ならログ作成時の年月）を基準に対象月を判定する
 function computeShootSummaries(reels, clients, shooterUsers, rate, shootStaffFilter, shootLogs, effectiveMonth, calendarEvents) {
-  const shootRateVal = parseFloat(rate.shootRate) || 0;
   return shooterUsers
     .filter(u => !shootStaffFilter || u.id === shootStaffFilter)
     .map(u => {
@@ -298,15 +208,14 @@ function computeShootSummaries(reels, clients, shooterUsers, rate, shootStaffFil
         .filter(r => r.completedStages >= 1 && r.assignedStaffId === u.id)
         .filter(r => shootMonthFromSchedule(r, u.id, calendarEvents) === effectiveMonth)
         .map(r => {
-          const hours = parseFloat(r.shootHours) || 0;
           const unitPay = parseFloat(r.shootUnitPay) || 0;
-          // 金額の優先順位：①この案件専用に入力された撮影単価 → ②撮影時間×撮影単価（時給） → ③月の撮影単価（1件あたり・既定値）
-          const amount = unitPay > 0 ? unitPay : hours > 0 ? hours * shootRateVal : (parseFloat(rate.shootProjectRate) || 0);
+          // 金額の優先順位：①この案件専用に入力された撮影単価（経理管理で直接編集） → ②月の撮影単価（1件あたり・既定値）
+          const amount = unitPay > 0 ? unitPay : (parseFloat(rate.shootProjectRate) || 0);
           return {
             reelId: r.id,
             client: clients.find(c => c.id === r.clientId)?.companyName || "（クライアント不明）",
             theme: r.theme || "テーマ未設定",
-            hours, unitPay, unitPayRaw: r.shootUnitPay || "", amount,
+            unitPay, unitPayRaw: r.shootUnitPay || "", amount,
           };
         });
       const projectTotal = projectItems.reduce((sum, it) => sum + it.amount, 0);
@@ -318,7 +227,7 @@ function computeShootSummaries(reels, clients, shooterUsers, rate, shootStaffFil
     .filter(s => s.projectItems.length > 0 || s.logItems.length > 0);
 }
 
-// ディレクターの手入力実績（日付・時給×稼働時間・内訳）のロジック。⑤最終チェック等の自動集計とは別に、経理管理で手動登録する
+// ディレクターの手入力実績（日付・時給×稼働時間・内訳）のロジック。③チェック等の自動集計とは別に、経理管理で手動登録する
 const emptyDirectorLog = (staffId, ym) => ({ id: uid("directorlog"), staffId, yearMonth: ym, workDate: "", hours: "", hourlyRate: "", note: "" });
 
 // staffId・日付を持つ手入力ログ（撮影の時給ログ・ディレクターの時給ログ等）を、対象月・対象スタッフで集計する汎用ロジック
@@ -534,25 +443,23 @@ function stripHonorificSafe(name) {
   return stripHonorific(String(name).trim());
 }
 // 音声入力の解析結果（AIが抽出した名前・日付など）を、実際のreelのフィールド（担当者IDなど）に変換する
-function mapVoiceFieldsToReelPatch(fields, { shooters, editors, requiredRoles }) {
+function mapVoiceFieldsToReelPatch(fields, { shooters, editors }) {
   const patch = {};
   ["theme", "editInstructions", "script", "memo", "deadline", "postPlanDate"].forEach(k => {
     if (fields[k]) patch[k] = fields[k];
   });
-  if (fields.workMode === "solo" || fields.workMode === "team") patch.workMode = fields.workMode;
   if (fields.shooterName) {
     const u = findUserByName(fields.shooterName, shooters, fields.shooterNameReading);
     if (u) patch.assignedStaffId = u.id;
   }
-  const roles = requiredRoles && requiredRoles.length > 0 ? requiredRoles : EDIT_ROLE_FIELDS.map(f => f.key);
   if (fields.editorName) {
     const u = findUserByName(fields.editorName, editors, fields.editorNameReading);
-    if (u) roles.forEach(k => { patch[k] = u.id; });
+    if (u) { patch.cutEditorId = u.id; patch.draftAssigneeId = u.id; }
   } else if (fields.editorAssignments) {
-    const roleMap = { cut: "cutEditorId", telop: "telopEditorId", animation: "animationEditorId", sfx: "sfxEditorId" };
+    const roleMap = { cut: "cutEditorId", draft: "draftAssigneeId" };
     Object.entries(fields.editorAssignments).forEach(([stage, name]) => {
       const key = roleMap[stage];
-      if (key && roles.includes(key)) {
+      if (key) {
         const reading = fields.editorAssignmentsReading && fields.editorAssignmentsReading[stage];
         const u = findUserByName(name, editors, reading);
         if (u) patch[key] = u.id;
@@ -561,27 +468,19 @@ function mapVoiceFieldsToReelPatch(fields, { shooters, editors, requiredRoles })
   }
   return patch;
 }
-const WORKLOAD_KEY_FOR_ROLE = { cutEditorId: "cutWorkload", telopEditorId: "telopWorkload", animationEditorId: "animationWorkload", sfxEditorId: "sfxWorkload" };
-const COMMENT_KEY_FOR_ROLE = { cutEditorId: "cutComment", telopEditorId: "telopComment", animationEditorId: "animationComment", sfxEditorId: "sfxComment" };
-// ①②③④を順番通りにしか完了チェックできないようにする（かつ担当者が割り当てられていないとチェックできない）
-const canToggleRoleDone = (reel, doneKey) => {
-  const roleKey = Object.keys(DONE_KEY_FOR_ROLE).find(k => DONE_KEY_FOR_ROLE[k] === doneKey);
-  if (!reel[roleKey]) return false; // 担当者未割り当て
-  const orderedDoneKeys = editRolesForReel(reel).map(f => DONE_KEY_FOR_ROLE[f.key]);
-  const idx = orderedDoneKeys.indexOf(doneKey);
-  if (idx <= 0) return true;
-  return orderedDoneKeys.slice(0, idx).every(k => reel[k]);
-};
-// ⑤最終チェックを提出できるのは、必要な①②③④がすべて完了している場合のみ
-const canSubmitCheck = (reel) => editRolesForReel(reel).every(f => reel[DONE_KEY_FOR_ROLE[f.key]]) && !!reel.editorSecondaryId;
+// ①②を順番通りにしか完了チェックできないようにする（かつ担当者が割り当てられていないとチェックできない）
+const canToggleCutDone = (reel) => !!reel.cutEditorId;
+const canToggleDraftDone = (reel) => !!reel.draftAssigneeId && !!reel.cutDone;
+// ③チェックを合格にできるのは、①カット・②初稿がどちらも完了している場合のみ
+const canSubmitCheck = (reel) => !!reel.cutDone && !!reel.draftDone && !!reel.editorSecondaryId;
 
 // カレンダーの投稿予定表示用：どの工程まで進んでいるかを判定し、色とラベルを返す
 const POST_DEADLINE_STAGES = [
   { key: "cut", label: "①カット待ち", color: "#D6248A", test: r => !r.cutDone },
-  { key: "editing", label: "②③テロップ・効果音 編集中", color: "#F6934B", test: r => r.cutDone && !editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]) },
-  { key: "check", label: "⑤最終チェック待ち", color: "#6B3FA0", test: r => editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]) && !r.checkSubmitted },
-  { key: "caption", label: "⑥キャプション作成待ち", color: "#0E6B57", test: r => r.checkSubmitted && !r.captionDone },
-  { key: "post", label: "⑦投稿待ち", color: "#0E90B8", test: r => !!r.captionDone },
+  { key: "draft", label: "②初稿作成中", color: "#F6934B", test: r => r.cutDone && !r.draftDone },
+  { key: "check", label: "③チェック待ち", color: "#6B3FA0", test: r => r.cutDone && r.draftDone && !r.checkSubmitted },
+  { key: "clientcheck", label: "クライアントの確認待ち", color: "#0E6B57", test: r => r.checkSubmitted && !r.clientConfirmed },
+  { key: "post", label: "④投稿待ち", color: "#0E90B8", test: r => !!r.clientConfirmed },
 ];
 const postDeadlineStage = (r) => POST_DEADLINE_STAGES.find(s => s.test(r)) || POST_DEADLINE_STAGES[0];
 
@@ -629,7 +528,7 @@ function syncReelEditCalendar(setCalendarEvents, reelId, startDate, endDate, sta
   });
 }
 
-// 工程（①カット・②テロップ・④効果音・BGM・⑤最終チェック）ごとに個別のカレンダー予定を登録・更新する
+// 工程（①カット・②初稿・③チェック）ごとに個別のカレンダー予定を登録・更新する
 function syncRoleCalendar(setCalendarEvents, reelId, editTask, staffId, startDate, endDate, startTime, endTime) {
   if (!setCalendarEvents) return;
   setCalendarEvents(prev => {
@@ -679,7 +578,7 @@ const emptyClient = () => ({
   tiktok: { url: "", id: "", password: "" },
   youtube: { url: "", id: "" },
   hashtag1: "", hashtag2: "", hashtag3: "",
-  business: "", appeal: "", castInfo: "", latestInfo: "", campaignInfo: "", readingNotes: "", ngExpressions: "", plan: "", monthlyCount: 4, shortTermCount: "",
+  business: "", appeal: "", castInfo: "", plan: "", monthlyCount: 4, shortTermCount: "",
   contractStatus: "active",
   contractEndDate: "", postDays: [],
   setupTasks: { profile: "pending", highlight: "pending", line: "pending", lp: "pending" },
@@ -714,21 +613,19 @@ const emptyChecklist = () => ({ c1: false, c2: false, c3: false, c4: false, c5: 
 
 const emptyReel = (clientId, ym) => ({
   id: uid("reel"), clientId, yearMonth: ym,
-  assignedStaffId: "", shootHours: "", shootUnitPay: "",
-  soloUnitPay: "", cutUnitPay: "", telopUnitPay: "", animationUnitPay: "", sfxUnitPay: "", checkUnitPay: "",
-  requiredRoles: ["cutEditorId", "telopEditorId", "animationEditorId", "sfxEditorId"], rush: false,
-  workMode: "team", revisionHistory: [], revisionMemo: "", revisionVideoUrl: "", resubmitComment: "",
-  cutEditorId: "", telopEditorId: "", animationEditorId: "", sfxEditorId: "", editorSecondaryId: "",
-  cutCheckerId: "", telopCheckerId: "", animationCheckerId: "", sfxCheckerId: "",
-  cutDone: false, telopDone: false, animationDone: false, sfxDone: false,
-  cutSubmitted: false, telopSubmitted: false, animationSubmitted: false, sfxSubmitted: false,
+  assignedStaffId: "", shootUnitPay: "",
+  cutUnitPay: "", draftUnitPay: "", checkUnitPay: "",
+  rush: false,
+  cutEditorId: "", draftAssigneeId: "", editorSecondaryId: "",
+  cutDone: false, draftDone: false,
   editStartDate: "", editEndDate: "", deadline: "", postPlanDate: "",
-  cutWorkload: "", telopWorkload: "", animationWorkload: "", sfxWorkload: "", checkWorkload: "",
-  cutComment: "", telopComment: "", animationComment: "", sfxComment: "", checkComment: "",
+  cutComment: "", draftComment: "", checkComment: "",
   checklist: emptyChecklist(), checkSubmitted: false, checkSubmittedAt: null,
   theme: "", script: "", editInstructions: "", driveUrl: "", referenceVideoUrl: "", finalVideoUrl: "",
-  transcript: "", memo: "", caption: "", captionDone: false, captionDoneAt: null, captionInstruction: "",
-  captionAssigneeId: "", postAssigneeId: "",
+  transcript: "", memo: "", caption: "", captionInstruction: "",
+  postAssigneeId: "",
+  clientConfirmed: false, clientConfirmedAt: null,
+  postScheduled: false, postScheduledAt: null,
   captionHistory: [], trendSearches: [],
   completedStages: 0, stageVersion: 2, postedDate: "",
   instagramUrl: "", instagramViews: "", instagramLikes: "",
@@ -1213,10 +1110,6 @@ function ClientForm({ client, finance, isAdmin, onSave, onCancel, onDirtyChange 
         <Field label="事業内容"><TextArea rows={2} value={c.business} onChange={e => set("business", e.target.value)} placeholder="美容室経営 / ヘアサロン" /></Field>
         <Field label="アピールポイント"><TextArea rows={2} value={c.appeal} onChange={e => set("appeal", e.target.value)} placeholder="低価格、地域No.1の技術力など" /></Field>
         <Field label="登場人物（任意）"><TextArea rows={2} value={c.castInfo || ""} onChange={e => set("castInfo", e.target.value)} placeholder="動画に登場するスタッフ・出演者など" /></Field>
-        <Field label="新しいサービス・最新情報（任意）"><TextArea rows={3} value={c.latestInfo || ""} onChange={e => set("latestInfo", e.target.value)} placeholder="新店舗・新商品・新サービスなど。分かった日と出どころも（例：11/6 社長に電話で）" /></Field>
-        <Field label="キャンペーン（任意・期間つき）"><TextArea rows={2} value={c.campaignInfo || ""} onChange={e => set("campaignInfo", e.target.value)} placeholder="内容と期間（例：11/30まで 10個購入で1個プレゼント）。終わったら消す" /></Field>
-        <Field label="読み方（任意）"><TextArea rows={2} value={c.readingNotes || ""} onChange={e => set("readingNotes", e.target.value)} placeholder="社名・地名・商品名の読み（例：大和食品＝だいわしょくひん）" /></Field>
-        <Field label="台本・キャプションで使わない表現（任意）"><TextArea rows={2} value={c.ngExpressions || ""} onChange={e => set("ngExpressions", e.target.value)} placeholder="根拠のない「No.1」「必ず」、お客様が嫌がる言い方など" /></Field>
         <Field label="月の動画制作本数"><TextInput type="number" value={c.monthlyCount} onChange={e => set("monthlyCount", e.target.value)} /></Field>
         <Field label="制作本数（短期契約用・任意）"><TextInput type="number" value={c.shortTermCount} onChange={e => set("shortTermCount", e.target.value)} placeholder="例：単発契約で合計5本など" /></Field>
         <Field label="投稿曜日">
@@ -1312,11 +1205,6 @@ function ClientForm({ client, finance, isAdmin, onSave, onCancel, onDirtyChange 
 
 function ClientsPage({ clients, setClients, finance, setFinance, reels, users, currentUser, onOpenClient, onDirtyChange }) {
   const [editing, setEditing] = useState(null);
-  // クライアントごとの編集フィードバック（修正依頼履歴）を一覧カードでもコンパクトに確認できるように、あらかじめ集計しておく
-  const feedbackByClient = (clientId) => (reels || [])
-    .filter(r => r.clientId === clientId)
-    .flatMap(r => (r.revisionHistory || []).map(rv => ({ ...rv, requesterId: revisionRequesterId(r, rv) })))
-    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [statusFilter, setStatusFilter] = useState("");
   // クライアント情報の編集は、統括管理者・動画撮影者・画像作成者のみ
@@ -1368,8 +1256,6 @@ function ClientsPage({ clients, setClients, finance, setFinance, reels, users, c
       )}
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filteredClients.map(c => {
-          const feedback = feedbackByClient(c.id);
-          const pendingFeedbackCount = feedback.filter(rv => rv.status !== "resubmitted").length;
           return (
           <div key={c.id} className="rounded-2xl p-4 border cursor-pointer hover:shadow-sm transition" style={{ borderColor: "#DEDACD", background: "#fff" }} onClick={() => onOpenClient(c.id)}>
             <div className="flex items-start justify-between">
@@ -1423,23 +1309,6 @@ function ClientsPage({ clients, setClients, finance, setFinance, reels, users, c
                 )}
               </div>
             )}
-            {feedback.length > 0 && (
-              <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                <div className="flex items-center justify-between mb-1">
-                  <p className="text-[10px] font-semibold flex items-center gap-1" style={{ color: "#A32D2D" }}><ClipboardList size={10} /> 編集フィードバック {feedback.length}件</p>
-                  {pendingFeedbackCount > 0 && <Badge tone="red">対応待ち {pendingFeedbackCount}</Badge>}
-                </div>
-                <div className="space-y-1 pr-1" style={{ maxHeight: 84, overflowY: "auto" }}>
-                  {feedback.map(rv => (
-                    <div key={rv.id} className="rounded-md px-1.5 py-1 flex items-center gap-1" style={{ background: "#FCEBEB" }}>
-                      <span className="shrink-0 w-1.5 h-1.5 rounded-full" style={{ background: rv.status === "resubmitted" ? "#0E90B8" : "#A32D2D" }} />
-                      <span className="text-[10px] font-semibold shrink-0" style={{ color: "#A32D2D" }}>{revisionStageLabel(rv)}</span>
-                      <span className="text-[10px] truncate" style={{ color: "#5F5E5A" }}>{rv.memo}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
           );
         })}
@@ -1456,19 +1325,6 @@ function ClientDetail({ client, clients, setClients, finance, setFinance, reels,
 
   const clientReels = reels.filter(r => r.clientId === client.id);
   const postedCount = clientReels.filter(r => r.completedStages >= 5).length;
-
-  // 編集フィードバック：このクライアントの全動画から、チェック担当者が出した修正依頼（①②③④の工程別＋⑤最終チェック）を
-  // 横断的に集計する。担当した編集者だけでなく、すべての編集者がクライアント別の編集スタイル・注意点を予習・復習できるようにするための一覧
-  const personName = (id) => (users || []).find(u => u.id === id)?.name || "";
-  const namesOf = (ids) => [...new Set((ids || []).map(personName).filter(Boolean))].join("・");
-  const clientFeedback = clientReels
-    .flatMap(r => (r.revisionHistory || []).map(rv => ({
-      ...rv,
-      reelId: r.id,
-      reelTheme: r.theme || "（テーマ未設定）",
-      requesterId: revisionRequesterId(r, rv),
-    })))
-    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 
   if (editing) {
     return <ClientForm client={client} finance={finance.find(x => x.clientId === client.id)} isAdmin={isAdmin} onCancel={() => setEditing(false)} onDirtyChange={onDirtyChange} onSave={(c, f) => {
@@ -1510,22 +1366,6 @@ function ClientDetail({ client, clients, setClients, finance, setFinance, reels,
           <div>
             <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>登場人物</p>
             <p className="text-sm">{client.castInfo || "―"}</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>新しいサービス・最新情報</p>
-            <p className="text-sm whitespace-pre-wrap">{client.latestInfo || "―"}</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>キャンペーン</p>
-            <p className="text-sm whitespace-pre-wrap">{client.campaignInfo || "―"}</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>読み方</p>
-            <p className="text-sm whitespace-pre-wrap">{client.readingNotes || "―"}</p>
-          </div>
-          <div>
-            <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>使わない表現</p>
-            <p className="text-sm whitespace-pre-wrap">{client.ngExpressions || "―"}</p>
           </div>
           <div>
             <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>契約状況</p>
@@ -1592,42 +1432,6 @@ function ClientDetail({ client, clients, setClients, finance, setFinance, reels,
         </div>
 
         <div className="mt-4 pt-4 border-t" style={{ borderColor: "#EFEDE4" }}>
-          <p className="text-xs font-semibold mb-2 flex items-center gap-1" style={{ color: "#8B897F" }}><ClipboardList size={12} /> 編集フィードバック（{clientFeedback.length}件）</p>
-          <p className="text-[11px] mb-2" style={{ color: "#A9A79C" }}>チェック担当者がこのクライアントの動画に出した修正依頼を、動画ごと・担当者ごとに関わらずすべて時系列で表示します。このクライアントを担当する前の予習や、過去の指摘の復習にご活用ください。</p>
-          {clientFeedback.length === 0 ? (
-            <p className="text-xs" style={{ color: "#A9A79C" }}>まだ修正依頼の履歴はありません。</p>
-          ) : (
-            <div className="space-y-1.5 pr-1" style={{ maxHeight: 360, overflowY: "auto" }}>
-              {clientFeedback.map(rv => (
-                <div key={rv.id} className="rounded-lg p-2" style={{ background: "#FCEBEB" }}>
-                  <div className="flex items-center justify-between flex-wrap gap-1">
-                    <button
-                      onClick={() => onGoReelDetail && onGoReelDetail(client.id, rv.reelId)}
-                      className="text-xs font-semibold text-left underline decoration-dotted"
-                      style={{ color: "#A32D2D" }}
-                      disabled={!onGoReelDetail}
-                    >
-                      {rv.reelTheme}　{revisionStageLabel(rv)}・第{rv.revisionNumber}回修正
-                    </button>
-                    <Badge tone={rv.status === "resubmitted" ? "teal" : "red"}>{rv.status === "resubmitted" ? "再提出済み" : "対応待ち"}</Badge>
-                  </div>
-                  <p className="text-xs mt-1 whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{rv.memo}</p>
-                  {rv.videoUrl && <a href={rv.videoUrl} target="_blank" rel="noreferrer" className="text-xs underline" style={{ color: "#0E90B8" }}>修正説明動画を見る</a>}
-                  <p className="text-[10px] mt-1" style={{ color: "#8B897F" }}>依頼者：{personName(rv.requesterId) || "不明"} ・ 依頼先：{namesOf(rv.assignedEditorIds) || "未設定"}</p>
-                  {rv.resubmitComment && (
-                    <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #F0C0C0" }}>
-                      <p className="text-[10px] font-semibold" style={{ color: "#0E6B57" }}>担当者からのコメント</p>
-                      <p className="text-xs whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{rv.resubmitComment}</p>
-                    </div>
-                  )}
-                  <p className="text-[10px] mt-1" style={{ color: "#8B897F" }}>依頼日時：{timeAgo(rv.createdAt)}{rv.resubmittedAt ? ` ・ 再提出：${timeAgo(rv.resubmittedAt)}` : ""}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="mt-4 pt-4 border-t" style={{ borderColor: "#EFEDE4" }}>
           <p className="text-xs font-semibold mb-1" style={{ color: "#8B897F" }}>指定ハッシュタグ</p>
           <p className="text-sm">{[client.hashtag1, client.hashtag2, client.hashtag3].filter(Boolean).join(" ") || "―"}</p>
         </div>
@@ -1687,75 +1491,28 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
     const ev = currentRoleEvent(editTask);
     return ev ? { startDate: ev.startDate || "", endDate: ev.endDate || "", startTime: ev.startTime || "", endTime: ev.endTime || "" } : { startDate: "", endDate: "", startTime: "", endTime: "" };
   };
-  const [stageRevisionDraft, setStageRevisionDraft] = useState({});
-  const getStageRevisionDraft = (roleKey) => stageRevisionDraft[roleKey] || { memo: "", videoUrl: "", resubmitComment: "" };
-  const setStageRevisionDraftField = (roleKey, patch) => setStageRevisionDraft(prev => ({ ...prev, [roleKey]: { ...getStageRevisionDraft(roleKey), ...patch } }));
-  // 分業モードでは、前の工程が「合格・完了」してからでないと、次の工程には着手できない
-  const stagePrereqDone = (roleKey) => {
-    const ordered = editRolesForReel(reel).map(f => f.key);
-    const idx = ordered.indexOf(roleKey);
-    if (idx <= 0) return true;
-    return ordered.slice(0, idx).every(k => reel[DONE_KEY_FOR_ROLE[k]]);
-  };
-  const canSubmitStage = (roleKey) => !!reel[roleKey] && stagePrereqDone(roleKey);
-  const stageRevisions = (roleKey) => (reel.revisionHistory || []).filter(rv => rv.stage === STAGE_KEY_FOR_ROLE[roleKey]);
-  const pendingStageRevision = (roleKey) => {
-    const hist = stageRevisions(roleKey);
-    if (hist.length === 0) return null;
-    const last = hist[hist.length - 1];
-    return last.status === "requested" ? last : null;
-  };
-  const submitStage = (roleKey) => {
-    if (!canSubmitStage(roleKey)) return;
-    update({ [SUBMITTED_KEY_FOR_ROLE[roleKey]]: true });
-  };
-  // 誤って初稿提出してしまった場合などに、提出前の状態に取り戻す
-  const unsubmitStage = (roleKey) => {
-    update({ [SUBMITTED_KEY_FOR_ROLE[roleKey]]: false });
-  };
-  const approveStage = (roleKey) => {
-    if (!reel[CHECKER_KEY_FOR_ROLE[roleKey]]) return;
-    const patch = { [DONE_KEY_FOR_ROLE[roleKey]]: true };
-    const stillNeeded = editRolesForReel(reel).some(f => f.key !== roleKey && !reel[DONE_KEY_FOR_ROLE[f.key]]);
-    if (!stillNeeded) patch.completedStages = Math.max(reel.completedStages, 3);
+  // ①カット・②初稿は、前の工程が完了してからでないと完了にできない
+  const canToggleCut = () => !!reel.cutEditorId;
+  const canToggleDraft = () => !!reel.draftAssigneeId && !!reel.cutDone;
+  const toggleCutDone = () => {
+    if (!reel.cutDone && !canToggleCut()) return;
+    const nextDone = !reel.cutDone;
+    const patch = { cutDone: nextDone };
+    if (!nextDone) {
+      patch.draftDone = false;
+      if (reel.completedStages >= 3) patch.completedStages = 2;
+    } else if (reel.draftDone) {
+      patch.completedStages = Math.max(reel.completedStages, 3);
+    }
     update(patch);
   };
-  const revertStageApproval = (roleKey) => {
-    const patch = { [DONE_KEY_FOR_ROLE[roleKey]]: false };
-    if (reel.completedStages >= 3) patch.completedStages = 2;
+  const toggleDraftDone = () => {
+    if (!reel.draftDone && !canToggleDraft()) return;
+    const nextDone = !reel.draftDone;
+    const patch = { draftDone: nextDone };
+    if (nextDone) patch.completedStages = Math.max(reel.completedStages, 3);
+    else if (reel.completedStages >= 3) patch.completedStages = 2;
     update(patch);
-  };
-  const requestStageRevision = (roleKey) => {
-    if (!reel[CHECKER_KEY_FOR_ROLE[roleKey]]) return;
-    const draftRev = getStageRevisionDraft(roleKey);
-    if (!draftRev.memo?.trim()) return;
-    const hist = stageRevisions(roleKey);
-    const revisionNumber = hist.length + 1;
-    const record = {
-      id: uid("rev"),
-      stage: STAGE_KEY_FOR_ROLE[roleKey],
-      revisionNumber,
-      createdAt: new Date().toISOString(),
-      requestedBy: currentUser.id,
-      assignedEditorIds: reel[roleKey] ? [reel[roleKey]] : [],
-      status: "requested",
-      memo: draftRev.memo,
-      videoUrl: draftRev.videoUrl || "",
-      completedAt: null,
-      resubmittedAt: null,
-    };
-    update({
-      revisionHistory: [...(reel.revisionHistory || []), record],
-      [SUBMITTED_KEY_FOR_ROLE[roleKey]]: false,
-    });
-    setStageRevisionDraft(prev => ({ ...prev, [roleKey]: { memo: "", videoUrl: "", resubmitComment: "" } }));
-  };
-  const markStageRevisionDone = (roleKey, revId, comment) => {
-    update({
-      revisionHistory: (reel.revisionHistory || []).map(rv => rv.id === revId ? { ...rv, status: "resubmitted", completedAt: rv.completedAt || new Date().toISOString(), resubmittedAt: new Date().toISOString(), resubmitComment: comment || "" } : rv),
-      [SUBMITTED_KEY_FOR_ROLE[roleKey]]: true,
-    });
-    setStageRevisionDraft(prev => ({ ...prev, [roleKey]: { ...getStageRevisionDraft(roleKey), resubmitComment: "" } }));
   };
   const [transcriptCleanError, setTranscriptCleanError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
@@ -1776,8 +1533,6 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
   const [showCaptionDetail, setShowCaptionDetail] = useState(false);
   const [showPostDetail, setShowPostDetail] = useState(false);
   const [showShootDetail, setShowShootDetail] = useState(false);
-  const [editingRevisionId, setEditingRevisionId] = useState(null);
-  const [revisionEditDraft, setRevisionEditDraft] = useState({ memo: "", videoUrl: "", resubmitComment: "" });
   const [voiceTranscript, setVoiceTranscript] = useState("");
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceError, setVoiceError] = useState("");
@@ -1849,18 +1604,17 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
   const shooters = users.filter(u => (u.roles || []).includes("shooter"));
   const directors = users.filter(u => (u.roles || []).includes("director"));
   const snsStaff = users.filter(u => (u.roles || []).includes("sns"));
-  const captionAssigneePool = users.filter(u => (u.roles || []).includes("director") || (u.roles || []).includes("sns"));
+  // ①カット・②初稿の担当者候補（登録メンバー + AI社員）
+  const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
   const isAdmin = currentUser?.roles?.includes("admin");
 
   // 「誰が記入すべきか」を表示するためのヘルパー（担当者の名前を「〇〇さんが記入する」の形で返す）
-  const personName = (id) => users.find(u => u.id === id)?.name || "";
+  const personName = (id) => (id === AI_STAFF_ID ? "AI社員" : users.find(u => u.id === id)?.name) || "";
   const assigneeNote = (id) => personName(id) ? `${personName(id)}さんが記入する` : "担当者未設定";
   const assigneeNoteMulti = (ids) => {
     const names = [...new Set((ids || []).map(personName).filter(Boolean))];
     return names.length ? `${names.join("・")}さんが記入する` : "担当者未設定";
   };
-  // 工程①②③④の「修正依頼」は、その工程ごとに指定された「チェック担当」が行う
-  const stageReviewerId = (roleKey) => reel[CHECKER_KEY_FOR_ROLE[roleKey]] || "";
 
   const syncEditCalendar = (updated) => {
     syncReelEditCalendar(setCalendarEvents, updated.id, updated.editStartDate, updated.editEndDate);
@@ -1933,7 +1687,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
     }
   };
 
-  // 「動画の文字起こし」欄（編集進行管理の先頭・分業の場合は①カット担当の上に表示する）
+  // 「動画の文字起こし」欄（編集進行管理の先頭・①カット担当の上に表示する）
   const renderTranscriptField = () => (
     <Field label="動画の文字起こし（任意・AIキャプション生成にも使用されます）">
       <TextArea rows={3} value={draft.transcript} onChange={e => set({ transcript: e.target.value })} placeholder="完成した動画の文字起こしを貼り付け（なくても生成可）" disabled={!canEdit} />
@@ -1962,7 +1716,6 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
       const text = await callApi("/api/caption", {
         clientName: client?.companyName,
         clientBusiness: client?.business,
-        ngExpressions: client?.ngExpressions,
         theme: draft.theme,
         transcript: draft.transcript,
         instruction: draft.captionInstruction,
@@ -2022,73 +1775,15 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
   const submitCheck = () => {
     if (reel.checkSubmitted) {
       // すでに提出済みの場合は「チェック中」に戻す
-      update({ checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(reel.completedStages, 3) });
+      update({ checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(reel.completedStages, 3), clientConfirmed: false, clientConfirmedAt: null });
       return;
     }
-    if (!reel.editorSecondaryId) {
-      setCheckSubmitError("チェック担当者が指定されていません");
-      return;
-    }
-    if (!editRolesForReel(reel).every(f => reel[DONE_KEY_FOR_ROLE[f.key]])) {
-      setCheckSubmitError("①②③④（必要な工程）がすべて完了してから提出してください");
+    if (!canSubmitCheck(reel)) {
+      setCheckSubmitError(!reel.editorSecondaryId ? "チェック担当者が指定されていません" : "①カット・②初稿が完了してから提出してください");
       return;
     }
     setCheckSubmitError("");
     update({ checkSubmitted: true, checkSubmittedAt: new Date().toISOString(), completedStages: Math.max(reel.completedStages, 4) });
-  };
-  const requestRevision = () => {
-    if (!reel.editorSecondaryId) {
-      setCheckSubmitError("チェック担当者が指定されていません");
-      return;
-    }
-    if (!draft.revisionMemo?.trim()) {
-      setCheckSubmitError("修正依頼メモを入力してください");
-      return;
-    }
-    const revisionNumber = (reel.revisionHistory || []).length + 1;
-    const assignedEditorIds = [...new Set(editRolesForReel(reel).map(f => reel[f.key]).filter(Boolean))];
-    const record = {
-      id: uid("rev"),
-      revisionNumber,
-      createdAt: new Date().toISOString(),
-      requestedBy: currentUser.id,
-      assignedEditorIds,
-      status: "requested",
-      memo: draft.revisionMemo,
-      videoUrl: draft.revisionVideoUrl || "",
-      completedAt: null,
-      resubmittedAt: null,
-    };
-    setCheckSubmitError("");
-    update({
-      revisionHistory: [...(reel.revisionHistory || []), record],
-      revisionMemo: "",
-      revisionVideoUrl: "",
-    });
-  };
-  const pendingRevision = (reel.revisionHistory || []).length > 0 && reel.revisionHistory[reel.revisionHistory.length - 1].status === "requested" ? reel.revisionHistory[reel.revisionHistory.length - 1] : null;
-  const markRevisionDone = (revId, comment) => {
-    update({
-      revisionHistory: (reel.revisionHistory || []).map(rv => rv.id === revId ? { ...rv, status: "resubmitted", completedAt: rv.completedAt || new Date().toISOString(), resubmittedAt: new Date().toISOString(), resubmitComment: comment || "" } : rv),
-      resubmitComment: "",
-    });
-  };
-  // ⑤最終チェックの修正履歴（修正依頼部分）の編集・削除
-  const startEditRevision = (rv) => {
-    setEditingRevisionId(rv.id);
-    setRevisionEditDraft({ memo: rv.memo || "", videoUrl: rv.videoUrl || "", resubmitComment: rv.resubmitComment || "" });
-  };
-  const cancelEditRevision = () => setEditingRevisionId(null);
-  const saveEditRevision = (revId) => {
-    update({
-      revisionHistory: (reel.revisionHistory || []).map(rv => rv.id === revId ? { ...rv, memo: revisionEditDraft.memo, videoUrl: revisionEditDraft.videoUrl, resubmitComment: revisionEditDraft.resubmitComment } : rv),
-    });
-    setEditingRevisionId(null);
-  };
-  const deleteRevision = (revId) => {
-    if (typeof window !== "undefined" && !window.confirm("この修正依頼の履歴を削除しますか？削除すると元に戻せません。")) return;
-    update({ revisionHistory: (reel.revisionHistory || []).filter(rv => rv.id !== revId) });
-    if (editingRevisionId === revId) setEditingRevisionId(null);
   };
   const checklist = reel.checklist || emptyChecklist();
   const checkedCount = CHECKLIST_ITEMS.filter(i => checklist[i.key]).length;
@@ -2134,47 +1829,16 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
         <div className="mt-3"><Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} /></div>
 
         <div className="rounded-lg mt-2 p-1.5 flex items-center gap-1 flex-wrap" style={{ background: "#F4F2EA" }}>
-          <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded" style={{ background: "#EDEBE4", color: "#5F5E5A" }}>
-            編集工程 {editRolesForReel(reel).length}項目
-          </span>
           {[
-            { label: "①カット", key: "cutEditorId", doneKey: "cutDone", assigneeId: reel.cutEditorId, done: reel.cutDone },
-            { label: "②テロップ", key: "telopEditorId", doneKey: "telopDone", assigneeId: reel.telopEditorId, done: reel.telopDone },
-            { label: "③アニメーション・演出", key: "animationEditorId", doneKey: "animationDone", assigneeId: reel.animationEditorId, done: reel.animationDone, notRequired: !editRolesForReel(reel).some(f => f.key === "animationEditorId") },
-            { label: "④効果音・BGM", key: "sfxEditorId", doneKey: "sfxDone", assigneeId: reel.sfxEditorId, done: reel.sfxDone, notRequired: !editRolesForReel(reel).some(f => f.key === "sfxEditorId") },
-          ].concat([
-            { label: "⑤最終チェック", doneKey: null, assigneeId: reel.editorSecondaryId, done: reel.checkSubmitted },
-            { label: "⑥キャプション作成", readOnly: true, done: !!reel.captionDone, assigneeId: reel.captionAssigneeId },
-            { label: "⑦投稿", readOnly: true, done: reel.completedStages >= 5, assigneeId: reel.postAssigneeId, extra: reel.completedStages >= 5 && reel.postedDate ? reel.postedDate : "" },
-          ]).map((t, i, arr) => {
-            if (t.notRequired) {
-              return (
-                <React.Fragment key={t.label}>
-                  <span className="text-[11px] font-semibold px-2 py-1 rounded-full" style={{ background: "#F0EEE7", color: "#A9A79C" }}>{t.label}：効果音なし</span>
-                  {i < arr.length - 1 && <span style={{ color: "#C4C2B8", fontSize: 11 }}>→</span>}
-                </React.Fragment>
-              );
-            }
-            const person = users.find(u => u.id === t.assigneeId);
-            if (t.doneKey) {
-              // ①②③④は合格／修正依頼のチェックが必要なため、ここでは状態表示のみ（クリックでは切り替えない）
-              const submitted = !!reel[SUBMITTED_KEY_FOR_ROLE[t.key]];
-              const hist = (reel.revisionHistory || []).filter(rv => rv.stage === STAGE_KEY_FOR_ROLE[t.key]);
-              const pendingRev = hist.length > 0 && hist[hist.length - 1].status === "requested";
-              const statusLabel = t.done ? "完了" : pendingRev ? "修正依頼中" : submitted ? "チェック待ち" : person ? "作業中" : "募集中";
-              const toneStyle2 = t.done ? { background: "#D6F0EA", color: "#0E6B57" } : pendingRev ? { background: "#FCEBEB", color: "#A32D2D" } : submitted ? { background: "#F1E9FB", color: "#6B3FA0" } : person ? { background: "#FCEEDB", color: "#854F0B" } : { background: "#F0EEE7", color: "#8B897F" };
-              return (
-                <React.Fragment key={t.label}>
-                  <span className="text-[11px] font-semibold px-2 py-1 rounded-full flex items-center gap-1" style={toneStyle2}>
-                    {t.done ? <CircleCheck size={12} /> : <Circle size={12} />} {t.label}{person ? `：${person.name}` : ""}（{statusLabel}）
-                  </span>
-                  {i < arr.length - 1 && <span style={{ color: "#C4C2B8", fontSize: 11 }}>→</span>}
-                </React.Fragment>
-              );
-            }
+            { label: "①カット", assigneeId: reel.cutEditorId, done: reel.cutDone, toggle: toggleCutDone, canToggle: reel.cutDone || canToggleCut() },
+            { label: "②初稿", assigneeId: reel.draftAssigneeId, done: reel.draftDone, toggle: toggleDraftDone, canToggle: reel.draftDone || canToggleDraft() },
+            { label: "③チェック", assigneeId: reel.editorSecondaryId, done: reel.checkSubmitted, toggle: submitCheck, canToggle: reel.checkSubmitted || canSubmitCheck(reel) },
+            { label: "④投稿", readOnly: true, done: reel.completedStages >= 5, assigneeId: reel.postAssigneeId, extra: reel.completedStages >= 5 && reel.postedDate ? reel.postedDate : "" },
+          ].map((t, i, arr) => {
+            const person = users.find(u => u.id === t.assigneeId) || (t.assigneeId === AI_STAFF_ID ? { name: "AI社員" } : null);
             const tone = t.done ? "teal" : person ? "amber" : "gray";
             const toneStyle = { teal: { background: "#D6F0EA", color: "#0E6B57" }, amber: { background: "#FCEEDB", color: "#854F0B" }, gray: { background: "#F0EEE7", color: "#8B897F" } }[tone];
-            const canToggle = t.readOnly ? false : (t.done || canSubmitCheck(reel));
+            const canToggle = t.readOnly ? false : t.canToggle;
             const disabledReason = t.readOnly ? "他の項目から自動的に反映されます" : !t.assigneeId ? "担当者が割り当てられていません" : !t.done && !canToggle ? "前の工程がまだ完了していません" : "";
             return (
               <React.Fragment key={t.label}>
@@ -2185,7 +1849,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                   onClick={(e) => {
                     e.stopPropagation();
                     if (t.readOnly || !canEdit || !canToggle) return;
-                    submitCheck();
+                    t.toggle();
                   }}
                   className="text-[11px] font-semibold px-2 py-1 rounded-full flex items-center gap-1"
                   style={{ ...toneStyle, cursor: !t.readOnly && canEdit && canToggle ? "pointer" : "default", opacity: t.readOnly ? 1 : !canEdit || (!t.done && !canToggle) ? 0.5 : 1 }}
@@ -2279,81 +1943,16 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
               />
             </Field>
             <Field label="テーマ"><TextInput value={draft.theme} onChange={e => set({ theme: e.target.value })} disabled={!canEdit} /></Field>
-            <Field label="編集方式">
-              <div className="flex items-center gap-2 flex-wrap">
-                {WORK_MODE_OPTIONS.map(o => (
-                  <label key={o.key} className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border cursor-pointer" style={{ borderColor: (draft.workMode || "team") === o.key ? "#D6248A" : "#DEDACD", background: (draft.workMode || "team") === o.key ? "#FBE4F1" : "#fff", color: (draft.workMode || "team") === o.key ? "#D6248A" : "#5F5E5A" }}>
-                    <input type="radio" checked={(draft.workMode || "team") === o.key} onChange={() => set({ workMode: o.key })} disabled={!canEdit} />
-                    {o.label}
-                  </label>
+            <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
+              <div className="grid sm:grid-cols-2 gap-2">
+                {EDITOR_STAGES.map(stage => (
+                  <div key={stage.key}>
+                    <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>{stage.label}</p>
+                    <TextInput type="number" value={draft[stage.projectRateKey] || ""} onChange={e => set({ [stage.projectRateKey]: e.target.value })} disabled={!canEdit} placeholder="円" />
+                  </div>
                 ))}
               </div>
-              <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>{WORK_MODE_OPTIONS.find(o => o.key === (draft.workMode || "team"))?.desc}</p>
-            </Field>
-            <Field label="この動画に必要な編集工程">
-              <div className="flex items-center gap-2 flex-wrap">
-                <label className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-lg border cursor-pointer" style={{ borderColor: "#16171B", background: "#16171B", color: "#fff" }}>
-                  <input
-                    type="checkbox"
-                    checked={(draft.requiredRoles || []).length === EDIT_ROLE_FIELDS.length}
-                    onChange={e => {
-                      const next = e.target.checked ? EDIT_ROLE_FIELDS.map(f => f.key) : [];
-                      const patch = { requiredRoles: next };
-                      // 一括編集の場合、既にどこかの工程に担当者が割り当て済みなら、新たに追加された工程にも同じ担当者を自動で割り当てて「一部の工程だけ未割当」になるのを防ぐ
-                      if (draft.workMode === "solo") {
-                        const soloEditorId = EDIT_ROLE_FIELDS.map(f => draft[f.key]).find(Boolean) || "";
-                        if (soloEditorId) next.forEach(k => { patch[k] = soloEditorId; });
-                      }
-                      set(patch);
-                    }}
-                    disabled={!canEdit}
-                  />
-                  すべて選択
-                </label>
-                {EDIT_ROLE_FIELDS.map(f => {
-                  const checked = (draft.requiredRoles || []).includes(f.key);
-                  return (
-                    <label key={f.key} className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-lg border cursor-pointer" style={{ borderColor: checked ? "#D6248A" : "#DEDACD", background: checked ? "#FBE4F1" : "#fff", color: checked ? "#D6248A" : "#5F5E5A" }}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          const cur = draft.requiredRoles || [];
-                          const next = checked ? cur.filter(k => k !== f.key) : [...cur, f.key];
-                          const patch = { requiredRoles: next };
-                          // 一括編集の場合、既にどこかの工程に担当者が割り当て済みなら、新たに追加された工程にも同じ担当者を自動で割り当てて「一部の工程だけ未割当」になるのを防ぐ
-                          if (!checked && draft.workMode === "solo") {
-                            const soloEditorId = EDIT_ROLE_FIELDS.map(x => draft[x.key]).find(Boolean) || "";
-                            if (soloEditorId) patch[f.key] = soloEditorId;
-                          }
-                          set(patch);
-                        }}
-                        disabled={!canEdit}
-                      />
-                      {f.label}
-                    </label>
-                  );
-                })}
-              </div>
-            </Field>
-            <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
-              {(draft.workMode || "team") === "solo" ? (
-                <TextInput type="number" value={draft.soloUnitPay || ""} onChange={e => set({ soloUnitPay: e.target.value })} disabled={!canEdit} placeholder="例：8000（円）" />
-              ) : (
-                <div className="grid sm:grid-cols-2 gap-2">
-                  {editRolesForReel(draft).map(f => {
-                    const stage = EDITOR_STAGES.find(s => s.key === STAGE_KEY_FOR_ROLE[f.key]);
-                    if (!stage) return null;
-                    return (
-                      <div key={f.key}>
-                        <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>{stage.label}</p>
-                        <TextInput type="number" value={draft[stage.projectRateKey] || ""} onChange={e => set({ [stage.projectRateKey]: e.target.value })} disabled={!canEdit} placeholder="円" />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>未入力の場合は、経理管理ページの「動画編集者実績集計」で設定した単価がそのまま適用されます（経理管理ページでも、この案件専用の単価を後から設定・変更できます）。</p>
+              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>未入力の場合は、経理管理の「報酬単価設定」ページで設定した単価がそのまま適用されます（報酬単価設定ページでも、この案件専用の単価を後から設定・変更できます）。AI社員が担当した工程は報酬が発生しません。</p>
             </Field>
             <Field label="保存先URL">
               <TextInput value={draft.driveUrl} onChange={e => set({ driveUrl: e.target.value })} placeholder="https://drive.google.com/..." disabled={!canEdit} />
@@ -2363,7 +1962,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 </a>
               )}
             </Field>
-            <Field label="初稿日（編集期限）"><TextInput type="date" value={draft.deadline || ""} onChange={e => set({ deadline: e.target.value })} disabled={!canEdit} /></Field>
+            <Field label="チェック提出期限"><TextInput type="date" value={draft.deadline || ""} onChange={e => set({ deadline: e.target.value })} disabled={!canEdit} /></Field>
             <Field label="投稿予定日"><TextInput type="date" value={draft.postPlanDate || ""} onChange={e => set({ postPlanDate: e.target.value })} disabled={!canEdit} /></Field>
           </div>
 
@@ -2401,12 +2000,9 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
               </select>
             </Field>
-            <Field label="撮影時間（任意・時間単位。経理管理で時給換算する場合に使用されます）">
-              <TextInput type="number" step="0.1" value={draft.shootHours || ""} onChange={e => set({ shootHours: e.target.value })} disabled={!canEdit} placeholder="例：2.5" />
-            </Field>
             <Field label="撮影単価（任意・この案件1件分の報酬を直接指定する場合に入力。経理管理へ反映されます）">
               <TextInput type="number" value={draft.shootUnitPay || ""} onChange={e => set({ shootUnitPay: e.target.value })} disabled={!canEdit} placeholder="例：5000（円）" />
-              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>撮影時間・撮影単価のどちらか（または両方）を入力すると、経理管理の撮影担当実績に反映されます。経理管理側では反映後の金額を手動で編集することもできます。</p>
+              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>未入力の場合は、経理管理の「報酬単価設定」ページで設定した単価がそのまま適用されます。経理管理側では反映後の金額を手動で編集することもできます。</p>
               {canEdit && (
                 <div className="flex justify-end mt-1.5">
                   <button
@@ -2497,71 +2093,50 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
           <div className="rounded-xl p-3 my-2" style={{ background: "#FAF8F3" }}>
             <div className="flex items-center justify-between mb-2">
               <p className="text-xs font-bold flex items-center gap-1.5"><Scissors size={13} color="#0E90B8" /> 編集進行管理</p>
-              <Badge tone="gray">編集工程 {(draft.requiredRoles || []).length}項目選択中</Badge>
             </div>
             <div className="space-y-2">
-              {draft.workMode === "solo" ? (() => {
-                const soloRoles = editRolesForReel(draft);
-                const soloEditorId = soloRoles.map(f => reel[f.key]).find(Boolean) || "";
-                const allDone = soloRoles.length > 0 && soloRoles.every(f => reel[DONE_KEY_FOR_ROLE[f.key]]);
-                const canToggleSolo = allDone || !!soloEditorId;
-                const sched = roleSchedule.solo || savedRoleSchedule("all");
+              {(() => {
+                const sched = roleSchedule.cut || savedRoleSchedule("cut");
+                const done = !!reel.cutDone;
+                const canToggle = canToggleCut();
                 return (
-                  <div className="rounded-lg p-2" style={{ background: "#fff", border: allDone ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
+                  <div className="rounded-lg p-2" style={{ background: "#fff", border: done ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>①②③④ 一括編集担当</span>
-                      <select
-                        value={soloEditorId}
-                        onChange={e => {
-                          const patch = {};
-                          soloRoles.forEach(f => { patch[f.key] = e.target.value; });
-                          update(patch);
-                        }}
-                        disabled={!canEdit}
-                        className={inputCls}
-                        style={{ ...inputStyle, flex: 1, minWidth: 120 }}
-                      >
+                      <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>①カット担当</span>
+                      <select value={reel.cutEditorId || ""} onChange={e => update({ cutEditorId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                         <option value="">未割り当て</option>
-                        {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                        {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                       </select>
                     </div>
                     <div className="flex justify-end mt-1.5">
                       <button
                         type="button"
-                        disabled={!canEdit || !canToggleSolo}
-                        title={!soloEditorId ? "担当者を割り当ててください" : ""}
-                        onClick={() => {
-                          if (!canEdit || !canToggleSolo) return;
-                          const nextDone = !allDone;
-                          const patch = {};
-                          soloRoles.forEach(f => { patch[DONE_KEY_FOR_ROLE[f.key]] = nextDone; });
-                          if (nextDone) patch.completedStages = Math.max(reel.completedStages, 3);
-                          else if (reel.completedStages >= 3) patch.completedStages = 2;
-                          update(patch);
-                        }}
+                        disabled={!canEdit || !canToggle}
+                        title={!reel.cutEditorId ? "担当者を割り当ててください" : ""}
+                        onClick={toggleCutDone}
                         className="text-xs px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 font-semibold disabled:opacity-40"
-                        style={{ background: allDone ? "#0E90B8" : canToggleSolo ? "#D6248A" : "#C4C2B8" }}
+                        style={{ background: done ? "#0E90B8" : canToggle ? "#D6248A" : "#C4C2B8" }}
                       >
-                        {allDone ? <CircleCheck size={14} /> : <Circle size={14} />} {allDone ? "初稿提出済み" : !soloEditorId ? "担当者未割当" : "未完了（クリックで初稿提出）"}
+                        {done ? <CircleCheck size={14} /> : <Circle size={14} />} {done ? "完了" : !reel.cutEditorId ? "担当者未割当" : "未完了（クリックで完了）"}
                       </button>
                     </div>
-                    {canEdit && soloEditorId && (
+                    {canEdit && reel.cutEditorId && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
                         <span className="text-[10px] shrink-0" style={{ color: "#A9A79C" }}>稼働日時（カレンダー登録・再登録）</span>
-                        <TextInput type="date" value={sched.startDate} onChange={e => setRoleScheduleField("solo", { startDate: e.target.value })} title="開始日" style={{ width: 115, fontSize: 11 }} />
+                        <TextInput type="date" value={sched.startDate} onChange={e => setRoleScheduleField("cut", { startDate: e.target.value })} title="開始日" style={{ width: 115, fontSize: 11 }} />
                         <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
-                        <TextInput type="date" value={sched.endDate} onChange={e => setRoleScheduleField("solo", { endDate: e.target.value })} title="終了日（省略可）" style={{ width: 115, fontSize: 11 }} />
-                        <TextInput type="time" step={600} value={sched.startTime} onChange={e => setRoleScheduleField("solo", { startTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
+                        <TextInput type="date" value={sched.endDate} onChange={e => setRoleScheduleField("cut", { endDate: e.target.value })} title="終了日（省略可）" style={{ width: 115, fontSize: 11 }} />
+                        <TextInput type="time" step={600} value={sched.startTime} onChange={e => setRoleScheduleField("cut", { startTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
                         <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
-                        <TextInput type="time" step={600} value={sched.endTime} onChange={e => setRoleScheduleField("solo", { endTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
-                        <VoiceScheduleButton onResult={(fields) => setRoleScheduleField("solo", fields)} />
+                        <TextInput type="time" step={600} value={sched.endTime} onChange={e => setRoleScheduleField("cut", { endTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
+                        <VoiceScheduleButton onResult={(fields) => setRoleScheduleField("cut", fields)} />
                         <button
                           type="button"
                           disabled={!sched.startDate}
                           onClick={() => {
                             const endDate = sched.endDate || sched.startDate;
-                            syncRoleCalendar(setCalendarEvents, reel.id, "all", soloEditorId, sched.startDate, endDate, sched.startTime, sched.endTime);
-                            clearRoleScheduleOverride("solo");
+                            syncRoleCalendar(setCalendarEvents, reel.id, "cut", reel.cutEditorId, sched.startDate, endDate, sched.startTime, sched.endTime);
+                            clearRoleScheduleOverride("cut");
                           }}
                           className="text-[11px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40"
                           style={{ background: "#0E90B8" }}
@@ -2571,10 +2146,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                       </div>
                     )}
                     <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                      {renderTranscriptField()}
-                    </div>
-                    <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                      <p className="text-[10px] mb-0.5" style={{ color: "#A9A79C" }}>コメント・申し送り <span style={{ color: "#0E90B8", fontWeight: 600 }}>（{assigneeNote(soloEditorId)}）</span></p>
+                      <p className="text-[10px] mb-0.5" style={{ color: "#A9A79C" }}>コメント・申し送り <span style={{ color: "#0E90B8", fontWeight: 600 }}>（{assigneeNote(reel.cutEditorId)}）</span></p>
                       <div className="flex items-start gap-1">
                         <TextArea rows={2} value={draft.cutComment || ""} onChange={e => set({ cutComment: e.target.value })} disabled={!canEdit} placeholder="意図・注意点・引き継ぎ事項など" style={{ fontSize: 12 }} />
                         <VoiceInputButton
@@ -2588,261 +2160,164 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                     </div>
                   </div>
                 );
-              })() : [
-                { key: "cutEditorId", doneKey: "cutDone", label: "①カット担当", task: "cut" },
-                { key: "telopEditorId", doneKey: "telopDone", label: "②テロップ担当", task: "telop" },
-                { key: "animationEditorId", doneKey: "animationDone", label: "③アニメーション・演出担当", task: "animation" },
-                { key: "sfxEditorId", doneKey: "sfxDone", label: "④効果音・BGM担当", task: "sfx" },
-              ].map(f => {
-                const required = editRolesForReel(draft).some(r => r.key === f.key);
-                if (!required) {
-                  return (
-                    <div key={f.key} className="rounded-lg p-2 flex items-center gap-2" style={{ background: "#F4F2EA", border: "1px solid #EFEDE4" }}>
-                      <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#A9A79C" }}>{f.label}</span>
-                      <span className="text-xs font-semibold" style={{ color: "#A9A79C" }}>この動画では不要（上の編集工程チェックで変更できます）</span>
-                    </div>
-                  );
-                }
-                const prereqDone = stagePrereqDone(f.key);
-                if (!reel[f.key] && !prereqDone) {
-                  const ordered = editRolesForReel(draft);
-                  const idx = ordered.findIndex(r => r.key === f.key);
-                  const prevLabel = idx > 0 ? ordered[idx - 1].label : "";
-                  return (
-                    <div key={f.key} className="rounded-lg p-2 flex items-center gap-2" style={{ background: "#F4F2EA", border: "1px solid #EFEDE4" }}>
-                      <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#A9A79C" }}>{f.label}</span>
-                      <span className="text-xs font-semibold" style={{ color: "#A9A79C" }}>前の工程（{prevLabel}）が合格・完了してから割り当てできます</span>
-                    </div>
-                  );
-                }
-                const done = !!reel[f.doneKey];
-                const submitted = !!reel[SUBMITTED_KEY_FOR_ROLE[f.key]];
-                const canSubmit = canSubmitStage(f.key);
-                const pendingRev = pendingStageRevision(f.key);
-                const wlKey = WORKLOAD_KEY_FOR_ROLE[f.key];
-                const sched = roleSchedule[f.key] || savedRoleSchedule(f.task);
-                const revDraft = getStageRevisionDraft(f.key);
-                return (
-                  <div key={f.key} className="rounded-lg p-2" style={{ background: "#fff", border: done ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>{f.label}</span>
-                    <select value={reel[f.key] || ""} onChange={e => update({ [f.key]: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
-                      <option value="">未割り当て</option>
-                      {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                    </select>
-                  </div>
-                  <div className="flex items-center gap-2 flex-wrap mt-1.5">
-                    <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>チェック担当</span>
-                    <select value={reel[CHECKER_KEY_FOR_ROLE[f.key]] || ""} onChange={e => update({ [CHECKER_KEY_FOR_ROLE[f.key]]: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
-                      <option value="">未割り当て</option>
-                      {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                    </select>
-                  </div>
+              })()}
 
-                  {done ? (
-                    <div className="flex items-center justify-between mt-1.5">
-                      <span className="text-xs font-semibold flex items-center gap-1" style={{ color: "#0E90B8" }}><CircleCheck size={14} /> 合格・完了</span>
-                      {canEdit && <button onClick={() => revertStageApproval(f.key)} className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>差し戻す</button>}
+              {(() => {
+                const sched = roleSchedule.draft || savedRoleSchedule("draft");
+                const done = !!reel.draftDone;
+                const canToggle = canToggleDraft();
+                return (
+                  <div className="rounded-lg p-2" style={{ background: "#fff", border: done ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>②初稿担当</span>
+                      <select value={reel.draftAssigneeId || ""} onChange={e => update({ draftAssigneeId: e.target.value })} disabled={!canEdit || !reel.cutDone} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
+                        <option value="">未割り当て</option>
+                        {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                      </select>
                     </div>
-                  ) : pendingRev ? (
-                    <div className="mt-1.5">
-                      <div className="rounded-lg p-2 mb-1.5" style={{ background: "#FCEBEB" }}>
-                        <p className="text-xs font-semibold" style={{ color: "#A32D2D" }}>修正依頼中（第{pendingRev.revisionNumber}回）</p>
-                        <p className="text-xs mt-1 whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{pendingRev.memo}</p>
-                        {pendingRev.videoUrl && <a href={pendingRev.videoUrl} target="_blank" rel="noreferrer" className="text-xs underline" style={{ color: "#0E90B8" }}>修正説明動画を見る</a>}
-                        <p className="text-[10px] mt-1 font-semibold" style={{ color: "#A32D2D" }}>再提出：{assigneeNoteMulti(pendingRev.assignedEditorIds)}</p>
-                      </div>
-                      {canEdit && (
-                        <>
-                          <Field label={`コメント・申し送り（${assigneeNoteMulti(pendingRev.assignedEditorIds)}・修正内容の報告など・任意）`}>
-                            <div className="flex items-start gap-1">
-                              <TextArea rows={2} value={revDraft.resubmitComment} onChange={e => setStageRevisionDraftField(f.key, { resubmitComment: e.target.value })} placeholder="例：ご指摘の箇所を修正しました" />
-                              <VoiceInputButton
-                                onResult={(text) => {
-                                  const cur = revDraft.resubmitComment || "";
-                                  setStageRevisionDraftField(f.key, { resubmitComment: cur ? `${cur} ${text}` : text });
-                                }}
-                              />
-                            </div>
-                          </Field>
-                          <div className="flex justify-end">
-                            <button type="button" onClick={() => markStageRevisionDone(f.key, pendingRev.id, revDraft.resubmitComment)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0" style={{ background: "#0E90B8" }}>
-                              修正完了したので再提出する
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  ) : submitted ? (
-                    <div className="mt-1.5">
-                      {!reel[CHECKER_KEY_FOR_ROLE[f.key]] && (
-                        <p className="text-[11px] font-semibold mb-1" style={{ color: "#A32D2D" }}>「チェック担当」を選択すると、修正依頼・合格の操作ができるようになります。</p>
-                      )}
-                      <Field label={`修正依頼メモ（${assigneeNote(stageReviewerId(f.key))}・修正依頼を出す場合のみ入力）`}>
-                        <div className="flex items-start gap-1">
-                          <TextArea rows={2} value={revDraft.memo} onChange={e => setStageRevisionDraftField(f.key, { memo: e.target.value })} disabled={!canEdit} placeholder="例：00:15〜00:20のカットを変更してください" />
-                          <VoiceInputButton
-                            disabled={!canEdit}
-                            onResult={(text) => {
-                              const cur = revDraft.memo || "";
-                              setStageRevisionDraftField(f.key, { memo: cur ? `${cur} ${text}` : text });
-                            }}
-                          />
-                        </div>
-                      </Field>
-                      <Field label="修正説明動画URL（YouTube限定公開・任意）">
-                        <TextInput value={revDraft.videoUrl} onChange={e => setStageRevisionDraftField(f.key, { videoUrl: e.target.value })} disabled={!canEdit} placeholder="https://youtube.com/..." />
-                      </Field>
-                      <div className="flex justify-end gap-2 mt-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          disabled={!canEdit}
-                          onClick={() => unsubmitStage(f.key)}
-                          title="初稿提出を取り消して、提出前の状態に戻します"
-                          className="text-xs font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                          style={{ background: "#fff", border: "1px solid #C4C2B8", color: "#5F5E5A" }}
-                        >
-                          提出を取り戻す
-                        </button>
-                        <button type="button" disabled={!canEdit || !revDraft.memo?.trim() || !reel[CHECKER_KEY_FOR_ROLE[f.key]]} title={!reel[CHECKER_KEY_FOR_ROLE[f.key]] ? "チェック担当を選択してください" : ""} onClick={() => requestStageRevision(f.key)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40" style={{ background: "#A32D2D" }}>
-                          修正依頼を出す
-                        </button>
-                        <button type="button" disabled={!canEdit || !reel[CHECKER_KEY_FOR_ROLE[f.key]]} title={!reel[CHECKER_KEY_FOR_ROLE[f.key]] ? "チェック担当を選択してください" : ""} onClick={() => approveStage(f.key)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40" style={{ background: "#D6248A" }}>
-                          合格にする
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
+                    {!reel.cutDone && (
+                      <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>①カットが完了してから割り当て・完了にできます</p>
+                    )}
                     <div className="flex justify-end mt-1.5">
                       <button
                         type="button"
-                        disabled={!canEdit || !canSubmit}
-                        title={!reel[f.key] ? "担当者を割り当ててください" : !canSubmit ? "前の工程がまだ完了していません" : ""}
-                        onClick={() => submitStage(f.key)}
+                        disabled={!canEdit || !canToggle}
+                        title={!reel.cutDone ? "①カットが完了してから完了にできます" : !reel.draftAssigneeId ? "担当者を割り当ててください" : ""}
+                        onClick={toggleDraftDone}
                         className="text-xs px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 font-semibold disabled:opacity-40"
-                        style={{ background: canSubmit ? "#D6248A" : "#C4C2B8" }}
+                        style={{ background: done ? "#0E90B8" : canToggle ? "#D6248A" : "#C4C2B8" }}
                       >
-                        <Circle size={14} /> {!reel[f.key] ? "担当者未割当" : canSubmit ? "初稿提出（クリックでチェックへ）" : "前の工程待ち"}
+                        {done ? <CircleCheck size={14} /> : <Circle size={14} />} {done ? "完了" : !reel.draftAssigneeId ? "担当者未割当" : "未完了（クリックで完了）"}
                       </button>
                     </div>
-                  )}
-                  {canEdit && reel[f.key] && (
-                    <div className="flex items-center gap-1.5 flex-wrap mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                      <span className="text-[10px] shrink-0" style={{ color: "#A9A79C" }}>稼働日時（カレンダー登録・再登録）</span>
-                      <TextInput type="date" value={sched.startDate} onChange={e => setRoleScheduleField(f.key, { startDate: e.target.value })} title="開始日" style={{ width: 115, fontSize: 11 }} />
-                      <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
-                      <TextInput type="date" value={sched.endDate} onChange={e => setRoleScheduleField(f.key, { endDate: e.target.value })} title="終了日（省略可）" style={{ width: 115, fontSize: 11 }} />
-                      <TextInput type="time" step={600} value={sched.startTime} onChange={e => setRoleScheduleField(f.key, { startTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
-                      <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
-                      <TextInput type="time" step={600} value={sched.endTime} onChange={e => setRoleScheduleField(f.key, { endTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
-                      <VoiceScheduleButton onResult={(fields) => setRoleScheduleField(f.key, fields)} />
-                      <button
-                        type="button"
-                        disabled={!sched.startDate}
-                        onClick={() => {
-                          const endDate = sched.endDate || sched.startDate;
-                          syncRoleCalendar(setCalendarEvents, reel.id, f.task, reel[f.key], sched.startDate, endDate, sched.startTime, sched.endTime);
-                          clearRoleScheduleOverride(f.key);
-                        }}
-                        className="text-[11px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40"
-                        style={{ background: "#0E90B8" }}
-                      >
-                        予定を登録
-                      </button>
-                    </div>
-                  )}
-                  {/* 分業の場合は、この動画で最初に必要な工程（通常は①カット担当）のコメント・申し送りの上に表示する */}
-                  {editRolesForReel(reel)[0]?.key === f.key && (
+                    {canEdit && reel.draftAssigneeId && (
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
+                        <span className="text-[10px] shrink-0" style={{ color: "#A9A79C" }}>稼働日時（カレンダー登録・再登録）</span>
+                        <TextInput type="date" value={sched.startDate} onChange={e => setRoleScheduleField("draft", { startDate: e.target.value })} title="開始日" style={{ width: 115, fontSize: 11 }} />
+                        <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
+                        <TextInput type="date" value={sched.endDate} onChange={e => setRoleScheduleField("draft", { endDate: e.target.value })} title="終了日（省略可）" style={{ width: 115, fontSize: 11 }} />
+                        <TextInput type="time" step={600} value={sched.startTime} onChange={e => setRoleScheduleField("draft", { startTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
+                        <span className="text-[10px]" style={{ color: "#8B897F" }}>〜</span>
+                        <TextInput type="time" step={600} value={sched.endTime} onChange={e => setRoleScheduleField("draft", { endTime: e.target.value })} style={{ width: 95, fontSize: 11 }} />
+                        <VoiceScheduleButton onResult={(fields) => setRoleScheduleField("draft", fields)} />
+                        <button
+                          type="button"
+                          disabled={!sched.startDate}
+                          onClick={() => {
+                            const endDate = sched.endDate || sched.startDate;
+                            syncRoleCalendar(setCalendarEvents, reel.id, "draft", reel.draftAssigneeId, sched.startDate, endDate, sched.startTime, sched.endTime);
+                            clearRoleScheduleOverride("draft");
+                          }}
+                          className="text-[11px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40"
+                          style={{ background: "#0E90B8" }}
+                        >
+                          予定を登録
+                        </button>
+                      </div>
+                    )}
                     <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
                       {renderTranscriptField()}
                     </div>
-                  )}
-                  <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                    <p className="text-[10px] mb-0.5" style={{ color: "#A9A79C" }}>コメント・申し送り（次の工程担当者にも表示されます） <span style={{ color: "#0E90B8", fontWeight: 600 }}>（{assigneeNote(reel[f.key])}）</span></p>
-                    <div className="flex items-start gap-1">
-                      <TextArea rows={2} value={draft[COMMENT_KEY_FOR_ROLE[f.key]] || ""} onChange={e => set({ [COMMENT_KEY_FOR_ROLE[f.key]]: e.target.value })} disabled={!canEdit} placeholder="意図・注意点・引き継ぎ事項など" style={{ fontSize: 12 }} />
-                      <VoiceInputButton
-                        disabled={!canEdit}
-                        onResult={(text) => {
-                          const cur = draft[COMMENT_KEY_FOR_ROLE[f.key]] || "";
-                          set({ [COMMENT_KEY_FOR_ROLE[f.key]]: cur ? `${cur} ${text}` : text });
-                        }}
-                      />
-                    </div>
-                  </div>
-                  {stageRevisions(f.key).length > 0 && (
                     <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                      <p className="text-[10px] font-semibold mb-1" style={{ color: "#A32D2D" }}>修正履歴（{stageRevisions(f.key).length}件）</p>
-                      <div className="space-y-1">
-                        {stageRevisions(f.key).map(rv => (
-                          <div key={rv.id} className="rounded p-1.5" style={{ background: "#FCEBEB" }}>
-                            <div className="flex items-center justify-between">
-                              <span className="text-[10px] font-semibold" style={{ color: "#A32D2D" }}>第{rv.revisionNumber}回</span>
-                              <Badge tone={rv.status === "resubmitted" ? "teal" : "red"}>{rv.status === "resubmitted" ? "再提出済み" : "対応待ち"}</Badge>
-                            </div>
-                            {editingRevisionId === rv.id ? (
-                              <div className="mt-1">
-                                <Field label="修正依頼メモ">
-                                  <div className="flex items-start gap-1">
-                                    <TextArea rows={2} value={revisionEditDraft.memo} onChange={e => setRevisionEditDraft(d => ({ ...d, memo: e.target.value }))} />
-                                    <VoiceInputButton
-                                      onResult={(text) => {
-                                        const cur = revisionEditDraft.memo || "";
-                                        setRevisionEditDraft(d => ({ ...d, memo: cur ? `${cur} ${text}` : text }));
-                                      }}
-                                    />
-                                  </div>
-                                </Field>
-                                <Field label="修正説明動画URL（任意）">
-                                  <TextInput value={revisionEditDraft.videoUrl} onChange={e => setRevisionEditDraft(d => ({ ...d, videoUrl: e.target.value }))} placeholder="https://youtube.com/..." />
-                                </Field>
-                                <Field label="担当者からのコメント（空欄にすると削除されます）">
-                                  <div className="flex items-start gap-1">
-                                    <TextArea rows={2} value={revisionEditDraft.resubmitComment} onChange={e => setRevisionEditDraft(d => ({ ...d, resubmitComment: e.target.value }))} placeholder="例：ご指摘の箇所を修正しました" />
-                                    <VoiceInputButton
-                                      onResult={(text) => {
-                                        const cur = revisionEditDraft.resubmitComment || "";
-                                        setRevisionEditDraft(d => ({ ...d, resubmitComment: cur ? `${cur} ${text}` : text }));
-                                      }}
-                                    />
-                                  </div>
-                                </Field>
-                                <div className="flex justify-end gap-2">
-                                  <button onClick={cancelEditRevision} className="text-[11px] font-semibold px-2 py-1 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>キャンセル</button>
-                                  <button onClick={() => saveEditRevision(rv.id)} disabled={!revisionEditDraft.memo?.trim()} className="text-[11px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</button>
+                      <button onClick={() => setShowCaptionDetail(s => !s)} className="w-full flex items-center justify-between">
+                        <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#D6248A" }}><Sparkles size={12} /> キャプション作成</span>
+                        <ChevronRight size={13} color="#D6248A" style={{ transform: showCaptionDetail ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
+                      </button>
+                      {showCaptionDetail && (
+                      <div className="mt-1.5">
+                      <Field label="指示文（キャプション生成時にAIに伝える指示）">
+                        <div className="flex items-start gap-1">
+                          <TextArea rows={2} value={draft.captionInstruction || ""} onChange={e => set({ captionInstruction: e.target.value })} placeholder="例：親しみやすい口調で、絵文字を多めに使ってください" disabled={!canEdit} />
+                          <VoiceInputButton
+                            disabled={!canEdit}
+                            onResult={(text) => {
+                              const cur = draft.captionInstruction || "";
+                              set({ captionInstruction: cur ? `${cur} ${text}` : text });
+                            }}
+                          />
+                        </div>
+                        {canEdit && pastCaptionInstructions && pastCaptionInstructions.length > 0 && (
+                          <select
+                            value=""
+                            onChange={e => { if (e.target.value) set({ captionInstruction: e.target.value }); }}
+                            className={inputCls}
+                            style={{ ...inputStyle, marginTop: 4, fontSize: 11 }}
+                          >
+                            <option value="">過去の指示文から選んで入力（直近{pastCaptionInstructions.length}件）</option>
+                            {pastCaptionInstructions.map((text, i) => (
+                              <option key={i} value={text}>{text.length > 40 ? text.slice(0, 40) + "…" : text}</option>
+                            ))}
+                          </select>
+                        )}
+                      </Field>
+                      <p className="text-[11px] mb-2" style={{ color: "#A9A79C" }}>
+                        指定ハッシュタグ：{[client?.hashtag1, client?.hashtag2, client?.hashtag3].filter(Boolean).join(" ") || "未設定（クライアント情報の編集画面から設定できます）"}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        {canEdit && (
+                          <button onClick={genCaption} disabled={genLoading} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 disabled:opacity-50" style={{ background: "#D6248A" }}>
+                            {genLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {genLoading ? "生成中..." : (draft.caption ? "AIで再生成" : "AIでキャプションを生成")}
+                          </button>
+                        )}
+                        {canEdit && draft.caption && (
+                          <button onClick={applyHashtagsToCaption} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>
+                            指定ハッシュタグを末尾に反映
+                          </button>
+                        )}
+                      </div>
+                      {genError && <p className="text-xs mt-1" style={{ color: "#A32D2D" }}>{genError}</p>}
+                      <Field label="キャプション">
+                        <TextArea rows={4} value={draft.caption} onChange={e => set({ caption: e.target.value })} disabled={!canEdit} />
+                        {draft.caption && (
+                          <button onClick={copyCaption} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 mt-1.5" style={{ background: copied ? "#0E90B8" : "#16171B" }}>
+                            {copied ? <CircleCheck size={12} /> : <Copy size={12} />} {copied ? "コピーしました" : "キャプションをコピー"}
+                          </button>
+                        )}
+                      </Field>
+                      {(draft.captionHistory || []).length > 0 && (
+                        <button onClick={() => setShowHistory(s => !s)} className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>
+                          生成履歴を見る（{draft.captionHistory.length}件）{showHistory ? " ▲" : " ▼"}
+                        </button>
+                      )}
+                      {showHistory && (
+                        <div className="space-y-2 mt-2">
+                          {(draft.captionHistory || []).map(h => (
+                            <div key={h.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3", border: "1px solid #EFEDE4" }}>
+                              <div className="flex items-center justify-between mb-1">
+                                <span className="text-[11px]" style={{ color: "#8B897F" }}>{timeAgo(h.createdAt)}</span>
+                                <div className="flex items-center gap-2">
+                                  {canEdit && <button onClick={() => applyHistoryCaption(h.text)} className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>この内容を使う</button>}
+                                  {canEdit && <button onClick={() => deleteHistoryCaption(h.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</button>}
                                 </div>
                               </div>
-                            ) : (
-                              <>
-                                <p className="text-[11px] mt-0.5" style={{ color: "#5F5E5A" }}>{rv.memo}</p>
-                                {rv.videoUrl && <a href={rv.videoUrl} target="_blank" rel="noreferrer" className="text-[11px] underline" style={{ color: "#0E90B8" }}>修正説明動画を見る</a>}
-                              </>
-                            )}
-                            <p className="text-[10px] mt-0.5" style={{ color: "#8B897F" }}>依頼者：{personName(reel[CHECKER_KEY_FOR_ROLE[f.key]]) || "不明（チェック担当が未設定です）"} ・ 再提出：{assigneeNoteMulti(rv.assignedEditorIds)}</p>
-                            {editingRevisionId !== rv.id && rv.resubmitComment && (
-                              <div className="mt-1 pt-1" style={{ borderTop: "1px dashed #F0C0C0" }}>
-                                <p className="text-[10px] font-semibold" style={{ color: "#0E6B57" }}>担当者からのコメント</p>
-                                <p className="text-[11px] whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{rv.resubmitComment}</p>
-                              </div>
-                            )}
-                            {canEdit && editingRevisionId !== rv.id && (
-                              <div className="flex items-center gap-2 flex-wrap mt-1">
-                                <button onClick={() => startEditRevision(rv)} className="text-[11px] font-semibold" style={{ color: "#5F5E5A" }}>編集</button>
-                                <button onClick={() => deleteRevision(rv.id)} className="text-[11px] font-semibold" style={{ color: "#A32D2D" }}>削除</button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
+                              <p className="text-xs whitespace-pre-wrap" style={{ lineHeight: 1.6, color: "#5F5E5A" }}>{h.text}</p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      </div>
+                      )}
+                    </div>
+                    <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #EFEDE4" }}>
+                      <p className="text-[10px] mb-0.5" style={{ color: "#A9A79C" }}>コメント・申し送り <span style={{ color: "#0E90B8", fontWeight: 600 }}>（{assigneeNote(reel.draftAssigneeId)}）</span></p>
+                      <div className="flex items-start gap-1">
+                        <TextArea rows={2} value={draft.draftComment || ""} onChange={e => set({ draftComment: e.target.value })} disabled={!canEdit} placeholder="意図・注意点・引き継ぎ事項など" style={{ fontSize: 12 }} />
+                        <VoiceInputButton
+                          disabled={!canEdit}
+                          onResult={(text) => {
+                            const cur = draft.draftComment || "";
+                            set({ draftComment: cur ? `${cur} ${text}` : text });
+                          }}
+                        />
                       </div>
                     </div>
-                  )}
                   </div>
                 );
-              })}
+              })()}
 
               <div className="rounded-lg p-2" style={{ background: "#fff", border: reel.checkSubmitted ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑤最終チェック担当</span>
+                  <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>③チェック担当</span>
                   <select value={reel.editorSecondaryId || ""} onChange={e => update({ editorSecondaryId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                     <option value="">未割り当て</option>
                     {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -2876,148 +2351,32 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                     </div>
                   );
                 })()}
-                {reel.checkSubmitted ? (
-                  <div className="flex justify-end mt-1.5">
-                    <button
-                      type="button"
-                      title="もう一度押すとチェック中に戻せます"
-                      onClick={submitCheck}
-                      className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0"
-                      style={{ background: "#0E90B8" }}
-                    >
-                      <CircleCheck size={14} /> 合格済み
-                    </button>
-                  </div>
-                ) : pendingRevision ? (
-                  <div className="mt-1.5">
-                    <div className="rounded-lg p-2 mb-1.5" style={{ background: "#FCEBEB" }}>
-                      <p className="text-xs font-semibold" style={{ color: "#A32D2D" }}>修正依頼中（第{pendingRevision.revisionNumber}回）</p>
-                      <p className="text-xs mt-1 whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{pendingRevision.memo}</p>
-                      {pendingRevision.videoUrl && <a href={pendingRevision.videoUrl} target="_blank" rel="noreferrer" className="text-xs underline" style={{ color: "#0E90B8" }}>修正説明動画を見る</a>}
-                    </div>
-                    {canEdit && (
-                      <>
-                        <Field label={`コメント・申し送り（${assigneeNoteMulti(pendingRevision.assignedEditorIds)}・修正内容の報告など・任意）`}>
-                          <div className="flex items-start gap-1">
-                            <TextArea rows={2} value={draft.resubmitComment || ""} onChange={e => set({ resubmitComment: e.target.value })} placeholder="例：ご指摘の箇所を修正しました" />
-                            <VoiceInputButton
-                              onResult={(text) => {
-                                const cur = draft.resubmitComment || "";
-                                set({ resubmitComment: cur ? `${cur} ${text}` : text });
-                              }}
-                            />
-                          </div>
-                        </Field>
-                        <div className="flex justify-end">
-                          <button
-                            type="button"
-                            onClick={() => markRevisionDone(pendingRevision.id, draft.resubmitComment)}
-                            className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0"
-                            style={{ background: "#0E90B8" }}
-                          >
-                            修正完了したので再提出する
-                          </button>
-                        </div>
-                      </>
+                <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
+                  <Field label="完成動画保存先URL（任意）">
+                    <TextInput value={draft.finalVideoUrl || ""} onChange={e => set({ finalVideoUrl: e.target.value })} placeholder="https://drive.google.com/... など" disabled={!canEdit} />
+                    {draft.finalVideoUrl && (
+                      <a href={draft.finalVideoUrl} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>
+                        <Link2 size={13} /> 完成動画を見る
+                      </a>
                     )}
-                  </div>
-                ) : (
-                  <>
-                    <Field label={`修正依頼メモ（${assigneeNote(reel.editorSecondaryId)}・修正依頼を出す場合のみ入力）`}>
-                      <div className="flex items-start gap-1">
-                        <TextArea rows={2} value={draft.revisionMemo || ""} onChange={e => set({ revisionMemo: e.target.value })} disabled={!canEdit} placeholder="例：00:15〜00:20のカットを変更してください" />
-                        <VoiceInputButton
-                          disabled={!canEdit}
-                          onResult={(text) => {
-                            const cur = draft.revisionMemo || "";
-                            set({ revisionMemo: cur ? `${cur} ${text}` : text });
-                          }}
-                        />
-                      </div>
-                    </Field>
-                    <Field label="修正説明動画URL（YouTube限定公開・任意）">
-                      <TextInput value={draft.revisionVideoUrl || ""} onChange={e => set({ revisionVideoUrl: e.target.value })} disabled={!canEdit} placeholder="https://youtube.com/..." />
-                    </Field>
-                    <div className="flex justify-end gap-2 mt-1.5 flex-wrap">
-                      <button
-                        type="button"
-                        disabled={!canEdit || !draft.revisionMemo?.trim()}
-                        onClick={requestRevision}
-                        className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                        style={{ background: "#A32D2D" }}
-                      >
-                        修正依頼を出す
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canEdit || !canSubmitCheck(reel)}
-                        title={!canSubmitCheck(reel) ? "①②③④（必要な工程）がすべて完了してから合格にできます" : ""}
-                        onClick={submitCheck}
-                        className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                        style={{ background: "#D6248A" }}
-                      >
-                        合格にする
-                      </button>
-                    </div>
-                  </>
-                )}
-                {(reel.revisionHistory || []).length > 0 && (
-                  <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                    <p className="text-[11px] font-semibold mb-1.5" style={{ color: "#A32D2D" }}>修正履歴（{reel.revisionHistory.length}件）</p>
-                    <div className="space-y-1.5">
-                      {reel.revisionHistory.map(rv => (
-                        <div key={rv.id} className="rounded-lg p-2" style={{ background: "#FCEBEB" }}>
-                          <div className="flex items-center justify-between flex-wrap gap-1">
-                            <span className="text-xs font-semibold" style={{ color: "#A32D2D" }}>第{rv.revisionNumber}回修正</span>
-                            <Badge tone={rv.status === "resubmitted" ? "teal" : "red"}>{rv.status === "resubmitted" ? "再提出済み" : "対応待ち"}</Badge>
-                          </div>
-                          {editingRevisionId === rv.id ? (
-                            <div className="mt-1.5">
-                              <Field label="修正依頼メモ">
-                                <TextArea rows={2} value={revisionEditDraft.memo} onChange={e => setRevisionEditDraft(d => ({ ...d, memo: e.target.value }))} />
-                              </Field>
-                              <Field label="修正説明動画URL（任意）">
-                                <TextInput value={revisionEditDraft.videoUrl} onChange={e => setRevisionEditDraft(d => ({ ...d, videoUrl: e.target.value }))} placeholder="https://youtube.com/..." />
-                              </Field>
-                              <Field label="担当者からのコメント（空欄にすると削除されます）">
-                                <TextArea rows={2} value={revisionEditDraft.resubmitComment} onChange={e => setRevisionEditDraft(d => ({ ...d, resubmitComment: e.target.value }))} placeholder="例：ご指摘の箇所を修正しました" />
-                              </Field>
-                              <div className="flex justify-end gap-2">
-                                <button onClick={cancelEditRevision} className="text-[11px] font-semibold px-2 py-1 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>キャンセル</button>
-                                <button onClick={() => saveEditRevision(rv.id)} disabled={!revisionEditDraft.memo?.trim()} className="text-[11px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</button>
-                              </div>
-                            </div>
-                          ) : (
-                            <>
-                              <p className="text-xs mt-1 whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{rv.memo}</p>
-                              {rv.videoUrl && <a href={rv.videoUrl} target="_blank" rel="noreferrer" className="text-xs underline" style={{ color: "#0E90B8" }}>修正説明動画を見る</a>}
-                            </>
-                          )}
-                          <p className="text-[10px] mt-1" style={{ color: "#8B897F" }}>依頼者：{personName(reel.editorSecondaryId) || "不明（⑤最終チェック担当が未設定です）"} ・ 再提出：{assigneeNoteMulti(rv.assignedEditorIds)}</p>
-                          {editingRevisionId !== rv.id && rv.resubmitComment && (
-                            <div className="mt-1.5 pt-1.5" style={{ borderTop: "1px dashed #F0C0C0" }}>
-                              <p className="text-[10px] font-semibold" style={{ color: "#0E6B57" }}>担当者からのコメント</p>
-                              <p className="text-xs whitespace-pre-wrap" style={{ color: "#5F5E5A" }}>{rv.resubmitComment}</p>
-                            </div>
-                          )}
-                          <p className="text-[10px] mt-1" style={{ color: "#8B897F" }}>依頼日時：{timeAgo(rv.createdAt)}{rv.resubmittedAt ? ` ・ 再提出：${timeAgo(rv.resubmittedAt)}` : ""}</p>
-                          {canEdit && editingRevisionId !== rv.id && (
-                            <div className="flex items-center gap-2 flex-wrap mt-1">
-                              {rv.status !== "resubmitted" && (
-                                <button onClick={() => markRevisionDone(rv.id)} className="text-[11px] font-semibold" style={{ color: "#0E90B8" }}>修正完了したので再提出する</button>
-                              )}
-                              <button onClick={() => startEditRevision(rv)} className="text-[11px] font-semibold" style={{ color: "#5F5E5A" }}>編集</button>
-                              <button onClick={() => deleteRevision(rv.id)} className="text-[11px] font-semibold" style={{ color: "#A32D2D" }}>削除</button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                  </Field>
+                </div>
+                <div className="flex justify-end mt-1.5">
+                  <button
+                    type="button"
+                    disabled={!canEdit || (!reel.checkSubmitted && !canSubmitCheck(reel))}
+                    title={!reel.checkSubmitted && !canSubmitCheck(reel) ? (!reel.editorSecondaryId ? "チェック担当者を選択してください" : "①カット・②初稿が完了してから提出できます") : "クリックで完了・未完了を切り替え"}
+                    onClick={submitCheck}
+                    className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+                    style={{ background: reel.checkSubmitted ? "#0E90B8" : "#D6248A" }}
+                  >
+                    {reel.checkSubmitted ? <CircleCheck size={14} /> : <Circle size={14} />} {reel.checkSubmitted ? "完了済み" : "未完了（クリックで完了）"}
+                  </button>
+                </div>
+                {checkSubmitError && <p className="text-xs mt-1 text-right" style={{ color: "#A32D2D" }}>{checkSubmitError}</p>}
                 <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
                   <button onClick={() => setShowCheckDetail(s => !s)} className="w-full flex items-center justify-between">
-                    <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#0E90B8" }}><ClipboardList size={12} /> 修正チェック詳細（チェック済み {checkedCount}/{CHECKLIST_ITEMS.length}）</span>
+                    <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#0E90B8" }}><ClipboardList size={12} /> チェック詳細（チェック済み {checkedCount}/{CHECKLIST_ITEMS.length}）</span>
                     <ChevronRight size={13} color="#0E90B8" style={{ transform: showCheckDetail ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
                   </button>
                   {showCheckDetail && (
@@ -3046,138 +2405,28 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                       />
                     </div>
                   </Field>
-                  {checkSubmitError && <p className="text-xs mt-1" style={{ color: "#A32D2D" }}>{checkSubmitError}</p>}
                   </>
-                  )}
-                </div>
-              </div>
-
-              <div className="rounded-lg p-2" style={{ background: "#fff", border: reel.captionDone ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑥完成動画・キャプション作成担当</span>
-                  <select value={reel.captionAssigneeId || ""} onChange={e => update({ captionAssigneeId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
-                    <option value="">未割り当て</option>
-                    {captionAssigneePool.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                  </select>
-                </div>
-                <div className="flex justify-end mt-1.5">
-                  <button
-                    type="button"
-                    disabled={!canEdit || (!reel.captionDone && (!reel.checkSubmitted || !draft.caption?.trim()))}
-                    title={!reel.checkSubmitted ? "⑤最終チェックが完了してから完了にできます" : !reel.captionDone && !draft.caption?.trim() ? "キャプションを入力すると完了にできます" : "クリックで完了・未完了を切り替え"}
-                    onClick={() => update({ captionDone: !reel.captionDone, captionDoneAt: !reel.captionDone ? new Date().toISOString() : null })}
-                    className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                    style={{ background: reel.captionDone ? "#0E90B8" : "#D6248A" }}
-                  >
-                    {reel.captionDone ? <CircleCheck size={14} /> : <Circle size={14} />} {reel.captionDone ? "完了" : "未完了（クリックで完了）"}
-                  </button>
-                </div>
-                <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                  <Field label="完成動画保存先URL（任意）">
-                    <TextInput value={draft.finalVideoUrl || ""} onChange={e => set({ finalVideoUrl: e.target.value })} placeholder="https://drive.google.com/... など" disabled={!canEdit} />
-                    {draft.finalVideoUrl && (
-                      <a href={draft.finalVideoUrl} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>
-                        <Link2 size={13} /> 完成動画を見る
-                      </a>
-                    )}
-                  </Field>
-                </div>
-                <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                  <button onClick={() => setShowCaptionDetail(s => !s)} className="w-full flex items-center justify-between">
-                    <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#D6248A" }}><Sparkles size={12} /> キャプション作成詳細</span>
-                    <ChevronRight size={13} color="#D6248A" style={{ transform: showCaptionDetail ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
-                  </button>
-                  {showCaptionDetail && (
-                  <div className="mt-1.5">
-                  <Field label="指示文（キャプション生成時にAIに伝える指示）">
-                    <div className="flex items-start gap-1">
-                      <TextArea rows={2} value={draft.captionInstruction || ""} onChange={e => set({ captionInstruction: e.target.value })} placeholder="例：親しみやすい口調で、絵文字を多めに使ってください" disabled={!canEdit} />
-                      <VoiceInputButton
-                        disabled={!canEdit}
-                        onResult={(text) => {
-                          const cur = draft.captionInstruction || "";
-                          set({ captionInstruction: cur ? `${cur} ${text}` : text });
-                        }}
-                      />
-                    </div>
-                    {canEdit && pastCaptionInstructions && pastCaptionInstructions.length > 0 && (
-                      <select
-                        value=""
-                        onChange={e => { if (e.target.value) set({ captionInstruction: e.target.value }); }}
-                        className={inputCls}
-                        style={{ ...inputStyle, marginTop: 4, fontSize: 11 }}
-                      >
-                        <option value="">過去の指示文から選んで入力（直近{pastCaptionInstructions.length}件）</option>
-                        {pastCaptionInstructions.map((text, i) => (
-                          <option key={i} value={text}>{text.length > 40 ? text.slice(0, 40) + "…" : text}</option>
-                        ))}
-                      </select>
-                    )}
-                  </Field>
-                  <p className="text-[11px] mb-2" style={{ color: "#A9A79C" }}>
-                    指定ハッシュタグ：{[client?.hashtag1, client?.hashtag2, client?.hashtag3].filter(Boolean).join(" ") || "未設定（クライアント情報の編集画面から設定できます）"}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    {canEdit && (
-                      <button onClick={genCaption} disabled={genLoading} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 disabled:opacity-50" style={{ background: "#D6248A" }}>
-                        {genLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {genLoading ? "生成中..." : (draft.caption ? "AIで再生成" : "AIでキャプションを生成")}
-                      </button>
-                    )}
-                    {canEdit && draft.caption && (
-                      <button onClick={applyHashtagsToCaption} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>
-                        指定ハッシュタグを末尾に反映
-                      </button>
-                    )}
-                  </div>
-                  {genError && <p className="text-xs mt-1" style={{ color: "#A32D2D" }}>{genError}</p>}
-                  <Field label="キャプション">
-                    <TextArea rows={4} value={draft.caption} onChange={e => set({ caption: e.target.value })} disabled={!canEdit} />
-                    {draft.caption && (
-                      <button onClick={copyCaption} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 mt-1.5" style={{ background: copied ? "#0E90B8" : "#16171B" }}>
-                        {copied ? <CircleCheck size={12} /> : <Copy size={12} />} {copied ? "コピーしました" : "キャプションをコピー"}
-                      </button>
-                    )}
-                  </Field>
-                  {(draft.captionHistory || []).length > 0 && (
-                    <button onClick={() => setShowHistory(s => !s)} className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>
-                      生成履歴を見る（{draft.captionHistory.length}件）{showHistory ? " ▲" : " ▼"}
-                    </button>
-                  )}
-                  {showHistory && (
-                    <div className="space-y-2 mt-2">
-                      {(draft.captionHistory || []).map(h => (
-                        <div key={h.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3", border: "1px solid #EFEDE4" }}>
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-[11px]" style={{ color: "#8B897F" }}>{timeAgo(h.createdAt)}</span>
-                            <div className="flex items-center gap-2">
-                              {canEdit && <button onClick={() => applyHistoryCaption(h.text)} className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>この内容を使う</button>}
-                              {canEdit && <button onClick={() => deleteHistoryCaption(h.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</button>}
-                            </div>
-                          </div>
-                          <p className="text-xs whitespace-pre-wrap" style={{ lineHeight: 1.6, color: "#5F5E5A" }}>{h.text}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  </div>
                   )}
                 </div>
               </div>
 
               <div className="rounded-lg p-2" style={{ background: "#fff", border: reel.completedStages >= 5 ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑦投稿担当</span>
+                  <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>④投稿担当</span>
                   <select value={reel.postAssigneeId || ""} onChange={e => update({ postAssigneeId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                     <option value="">未割り当て</option>
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
                 </div>
+                {!reel.clientConfirmed && (
+                  <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>{reel.checkSubmitted ? "クライアントの確認が完了すると投稿完了にできます" : "③チェックが完了してから投稿準備に進めます"}</p>
+                )}
                 {canEdit && (
                   <div className="flex justify-end mt-1.5">
                     <button
                       type="button"
-                      disabled={reel.completedStages < 5 && !(reel.checkSubmitted && reel.captionDone && reel.postAssigneeId)}
-                      title={reel.completedStages >= 5 ? "もう一度押すと未投稿に戻せます" : !(reel.checkSubmitted && reel.captionDone) ? "⑤最終チェック・⑥キャプション作成が完了してから投稿完了にできます" : !reel.postAssigneeId ? "⑦投稿担当を選択してから投稿完了にできます" : "クリックで完了・未完了を切り替え"}
+                      disabled={reel.completedStages < 5 && !(reel.clientConfirmed && reel.postAssigneeId)}
+                      title={reel.completedStages >= 5 ? "もう一度押すと未投稿に戻せます" : !reel.clientConfirmed ? "クライアントの確認が完了してから投稿完了にできます" : !reel.postAssigneeId ? "④投稿担当を選択してから投稿完了にできます" : "クリックで完了・未完了を切り替え"}
                       onClick={() => update({ postedDate: draft.postedDate || new Date().toISOString().slice(0, 10), completedStages: reel.completedStages >= 5 ? 4 : 5 })}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
                       style={{ background: reel.completedStages >= 5 ? "#0E90B8" : "#D6248A" }}
@@ -3265,12 +2514,11 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
   const shooters = users.filter(u => (u.roles || []).includes("shooter"));
   const directors = users.filter(u => (u.roles || []).includes("director"));
   const snsStaff = users.filter(u => (u.roles || []).includes("sns"));
-  const captionAssigneePool = users.filter(u => (u.roles || []).includes("director") || (u.roles || []).includes("sns"));
+  const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
   const [form, setForm] = useState({
-    theme: "", editInstructions: "", script: "", driveUrl: "", referenceVideoUrl: "", assignedStaffId: "", deadline: "", postPlanDate: "", requiredRoles: ["cutEditorId", "telopEditorId", "animationEditorId", "sfxEditorId"], rush: false,
-    workMode: "solo",
-    cutEditorId: "", telopEditorId: "", animationEditorId: "", sfxEditorId: "", cutDone: false, telopDone: false, animationDone: false, sfxDone: false,
-    editorSecondaryId: "", captionAssigneeId: "", postAssigneeId: "",
+    theme: "", editInstructions: "", script: "", driveUrl: "", referenceVideoUrl: "", assignedStaffId: "", deadline: "", postPlanDate: "", rush: false,
+    cutEditorId: "", draftAssigneeId: "", cutDone: false, draftDone: false,
+    editorSecondaryId: "", postAssigneeId: "",
     registeredDate: new Date().toISOString().slice(0, 10),
   });
   const setF = (patch) => setForm(f => ({ ...f, ...patch }));
@@ -3337,18 +2585,18 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error || "振り分けに失敗しました");
       const fields = data.fields || {};
-      const patch = mapVoiceFieldsToReelPatch(fields, { shooters, editors, requiredRoles: form.requiredRoles });
+      const patch = mapVoiceFieldsToReelPatch(fields, { shooters, editors });
       setForm(f => ({ ...f, ...patch }));
       setVoiceFilledFields(Object.keys(patch));
       // AIが名前を読み取ったのに、登録スタッフと一致しなかったものを検出して知らせる
       const unmatched = [];
       if (fields.shooterName && !patch.assignedStaffId) unmatched.push(`撮影：${fields.shooterName}`);
-      if (fields.editorName && !EDIT_ROLE_FIELDS.some(f2 => patch[f2.key])) unmatched.push(`編集：${fields.editorName}`);
+      if (fields.editorName && !patch.cutEditorId && !patch.draftAssigneeId) unmatched.push(`編集：${fields.editorName}`);
       if (fields.editorAssignments) {
-        const roleMap = { cut: "cutEditorId", telop: "telopEditorId", animation: "animationEditorId", sfx: "sfxEditorId" };
+        const roleMap = { cut: "①カット", draft: "②初稿" };
         Object.entries(fields.editorAssignments).forEach(([stage, name]) => {
-          const key = roleMap[stage];
-          if (name && key && !patch[key]) unmatched.push(`${EDIT_ROLE_FIELDS.find(f2 => f2.key === key)?.label || stage}：${name}`);
+          const key = stage === "cut" ? "cutEditorId" : stage === "draft" ? "draftAssigneeId" : null;
+          if (name && key && !patch[key]) unmatched.push(`${roleMap[stage] || stage}：${name}`);
         });
       }
       setVoiceUnmatchedNames(unmatched);
@@ -3364,16 +2612,16 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
     if (!id) return;
     const src = existingReels.find(r => r.id === id);
     if (!src) return;
-    setForm(prev => ({ ...prev, theme: src.theme, editInstructions: src.editInstructions, script: src.script, driveUrl: "", assignedStaffId: src.assignedStaffId || "", deadline: "", requiredRoles: src.requiredRoles && src.requiredRoles.length > 0 ? src.requiredRoles : ["cutEditorId", "telopEditorId", "animationEditorId", "sfxEditorId"], workMode: src.workMode || "solo" }));
+    setForm(prev => ({ ...prev, theme: src.theme, editInstructions: src.editInstructions, script: src.script, driveUrl: "", assignedStaffId: src.assignedStaffId || "", deadline: "" }));
     setInstructionsSubmitted(false);
   };
 
   const submit = () => {
     const base = emptyReel(client.id, ym);
     // 撮影は完了済みとして扱う。編集指示は「編集指示をする」を押していれば完了扱いにする。
-    // ①②③のチェックがこの時点で揃っていれば、編集完了の状態まで進める
+    // ①②のチェックがこの時点で揃っていれば、編集完了の状態まで進める
     let stage = instructionsSubmitted ? 2 : 1;
-    if (stage >= 2 && editRolesForReel(form).every(f => form[DONE_KEY_FOR_ROLE[f.key]])) {
+    if (stage >= 2 && form.cutDone && form.draftDone) {
       stage = 3;
     }
     // 「登録日」で指定された日付を登録日時として保存する（未指定の場合は本日）
@@ -3396,7 +2644,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
         <div className="overflow-y-auto -mx-1 px-1" style={{ minHeight: 0 }}>
         {!initialClientId && (
           <Field label="クライアント">
-            <select value={selectedClientId} onChange={e => { setSelectedClientId(e.target.value); setDupSource(""); setForm(prev => ({ ...prev, theme: "", editInstructions: "", script: "", driveUrl: "", assignedStaffId: "", workMode: "solo", requiredRoles: ["cutEditorId", "telopEditorId", "animationEditorId", "sfxEditorId"] })); }} className={inputCls} style={inputStyle}>
+            <select value={selectedClientId} onChange={e => { setSelectedClientId(e.target.value); setDupSource(""); setForm(prev => ({ ...prev, theme: "", editInstructions: "", script: "", driveUrl: "", assignedStaffId: "" })); }} className={inputCls} style={inputStyle}>
               <option value="">クライアントを選択してください</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
             </select>
@@ -3455,63 +2703,16 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
               <TextInput type="date" value={form.registeredDate || new Date().toISOString().slice(0, 10)} onChange={e => setForm(f => ({ ...f, registeredDate: e.target.value }))} style={{ width: 160 }} />
             </Field>
             <Field label="テーマ"><TextInput value={form.theme} onChange={e => setForm(f => ({ ...f, theme: e.target.value }))} placeholder="今月のリールテーマ" /></Field>
-            <Field label="編集方式">
-              <div className="flex items-center gap-2 flex-wrap">
-                {WORK_MODE_OPTIONS.map(o => (
-                  <label key={o.key} className="flex items-center gap-1.5 text-xs font-semibold px-3 py-2 rounded-lg border cursor-pointer" style={{ borderColor: (form.workMode || "team") === o.key ? "#D6248A" : "#DEDACD", background: (form.workMode || "team") === o.key ? "#FBE4F1" : "#fff", color: (form.workMode || "team") === o.key ? "#D6248A" : "#5F5E5A" }}>
-                    <input type="radio" checked={(form.workMode || "team") === o.key} onChange={() => setForm(f => ({ ...f, workMode: o.key }))} />
-                    {o.label}
-                  </label>
+            <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
+              <div className="grid sm:grid-cols-2 gap-2">
+                {EDITOR_STAGES.map(stage => (
+                  <div key={stage.key}>
+                    <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>{stage.label}</p>
+                    <TextInput type="number" value={form[stage.projectRateKey] || ""} onChange={e => setForm(f => ({ ...f, [stage.projectRateKey]: e.target.value }))} placeholder="円" />
+                  </div>
                 ))}
               </div>
-              <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>{WORK_MODE_OPTIONS.find(o => o.key === (form.workMode || "team"))?.desc}</p>
-            </Field>
-            <Field label="この動画に必要な編集工程">
-              <div className="flex items-center gap-2 flex-wrap">
-                <label className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-lg border cursor-pointer" style={{ borderColor: "#16171B", background: "#16171B", color: "#fff" }}>
-                  <input
-                    type="checkbox"
-                    checked={(form.requiredRoles || []).length === EDIT_ROLE_FIELDS.length}
-                    onChange={e => setForm(f => ({ ...f, requiredRoles: e.target.checked ? EDIT_ROLE_FIELDS.map(x => x.key) : [] }))}
-                  />
-                  すべて選択
-                </label>
-                {EDIT_ROLE_FIELDS.map(f => {
-                  const checked = (form.requiredRoles || []).includes(f.key);
-                  return (
-                    <label key={f.key} className="flex items-center gap-1 text-xs font-semibold px-2 py-1.5 rounded-lg border cursor-pointer" style={{ borderColor: checked ? "#D6248A" : "#DEDACD", background: checked ? "#FBE4F1" : "#fff", color: checked ? "#D6248A" : "#5F5E5A" }}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => {
-                          const cur = form.requiredRoles || [];
-                          setForm(prev => ({ ...prev, requiredRoles: checked ? cur.filter(k => k !== f.key) : [...cur, f.key] }));
-                        }}
-                      />
-                      {f.label}
-                    </label>
-                  );
-                })}
-              </div>
-            </Field>
-            <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
-              {(form.workMode || "team") === "solo" ? (
-                <TextInput type="number" value={form.soloUnitPay || ""} onChange={e => setForm(f => ({ ...f, soloUnitPay: e.target.value }))} placeholder="例：8000（円）" />
-              ) : (
-                <div className="grid sm:grid-cols-2 gap-2">
-                  {editRolesForReel(form).map(f2 => {
-                    const stage = EDITOR_STAGES.find(s => s.key === STAGE_KEY_FOR_ROLE[f2.key]);
-                    if (!stage) return null;
-                    return (
-                      <div key={f2.key}>
-                        <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>{stage.label}</p>
-                        <TextInput type="number" value={form[stage.projectRateKey] || ""} onChange={e => setForm(f => ({ ...f, [stage.projectRateKey]: e.target.value }))} placeholder="円" />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>未入力の場合は、経理管理ページの「動画編集者実績集計」で設定した単価がそのまま適用されます（経理管理ページでも、この案件専用の単価を後から設定・変更できます）。</p>
+              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>未入力の場合は、経理管理の「報酬単価設定」ページで設定した単価がそのまま適用されます（報酬単価設定ページでも、この案件専用の単価を後から設定・変更できます）。AI社員が担当する工程は報酬が発生しません。</p>
             </Field>
             <Field label="編集指示">
               <TextArea rows={3} value={form.editInstructions} onChange={e => setForm(f => ({ ...f, editInstructions: e.target.value }))} placeholder="テロップの雰囲気、使う素材、尺の目安など" disabled={instructionsSubmitted} />
@@ -3554,7 +2755,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
                 {users.filter(u => (u.roles || []).includes("shooter")).map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
               </select>
             </Field>
-            <Field label="初稿日（編集期限・任意）"><TextInput type="date" value={form.deadline} onChange={e => setForm(f => ({ ...f, deadline: e.target.value }))} /></Field>
+            <Field label="チェック提出期限（任意）"><TextInput type="date" value={form.deadline} onChange={e => setForm(f => ({ ...f, deadline: e.target.value }))} /></Field>
             <Field label="投稿予定日（任意）"><TextInput type="date" value={form.postPlanDate} onChange={e => setForm(f => ({ ...f, postPlanDate: e.target.value }))} /></Field>
             <label className="flex items-center gap-2 text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer mb-2" style={{ background: form.rush ? "#FCEBEB" : "#F4F2EA", color: form.rush ? "#A32D2D" : "#5F5E5A", border: form.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
               <input type="checkbox" checked={form.rush} onChange={e => setForm(f => ({ ...f, rush: e.target.checked }))} />
@@ -3563,57 +2764,18 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
 
             <div className="rounded-xl p-3 my-2" style={{ background: "#FAF8F3" }}>
               <p className="text-xs font-bold mb-2 flex items-center gap-1.5"><Scissors size={13} color="#0E90B8" /> 編集進行管理（この時点で担当者・完了チェックも設定できます）</p>
-              {form.workMode === "solo" ? (() => {
-                const soloRoles = editRolesForReel(form);
-                const soloEditorId = soloRoles.map(f => form[f.key]).find(Boolean) || "";
-                const allDone = soloRoles.length > 0 && soloRoles.every(f => form[DONE_KEY_FOR_ROLE[f.key]]);
-                return (
-                  <div className="rounded-lg p-2 mb-1.5 flex items-center gap-2 flex-wrap" style={{ background: "#fff", border: allDone ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
-                    <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>①②③④ 一括編集担当</span>
-                    <select
-                      value={soloEditorId}
-                      onChange={e => {
-                        const patch = {};
-                        soloRoles.forEach(f => { patch[f.key] = e.target.value; });
-                        setF(patch);
-                      }}
-                      className={inputCls}
-                      style={{ ...inputStyle, flex: 1, minWidth: 120 }}
-                    >
-                      <option value="">未割り当て</option>
-                      {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={!soloEditorId}
-                      title={!soloEditorId ? "担当者を割り当ててください" : ""}
-                      onClick={() => {
-                        const nextDone = !allDone;
-                        const patch = {};
-                        soloRoles.forEach(f => { patch[DONE_KEY_FOR_ROLE[f.key]] = nextDone; });
-                        setF(patch);
-                      }}
-                      className="text-xs px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 font-semibold disabled:opacity-40"
-                      style={{ background: allDone ? "#0E90B8" : "#D6248A" }}
-                    >
-                      {allDone ? <CircleCheck size={14} /> : <Circle size={14} />} {allDone ? "初稿提出済み" : !soloEditorId ? "担当者未割当" : "未完了（クリックで初稿提出）"}
-                    </button>
-                  </div>
-                );
-              })() : [
-                { key: "cutEditorId", doneKey: "cutDone", label: "①カット担当" },
-                { key: "telopEditorId", doneKey: "telopDone", label: "②テロップ担当" },
-                { key: "animationEditorId", doneKey: "animationDone", label: "③アニメーション・演出担当" },
-                { key: "sfxEditorId", doneKey: "sfxDone", label: "④効果音・BGM担当" },
-              ].filter(f => editRolesForReel(form).some(r => r.key === f.key)).map(f => {
+              {[
+                { key: "cutEditorId", doneKey: "cutDone", label: "①カット担当", options: cutDraftAssigneeOptions, canToggle: f => !!form[f.key] },
+                { key: "draftAssigneeId", doneKey: "draftDone", label: "②初稿担当", options: cutDraftAssigneeOptions, canToggle: f => !!form[f.key] && !!form.cutDone },
+              ].map(f => {
                 const done = !!form[f.doneKey];
-                const canToggle = done || canToggleRoleDone(form, f.doneKey);
+                const canToggle = done || f.canToggle(f);
                 return (
                   <div key={f.key} className="rounded-lg p-2 mb-1.5 flex items-center gap-2 flex-wrap" style={{ background: "#fff", border: done ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                     <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>{f.label}</span>
                     <select value={form[f.key] || ""} onChange={e => setF({ [f.key]: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                       <option value="">未割り当て</option>
-                      {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                      {f.options.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                     </select>
                     <button
                       type="button"
@@ -3629,21 +2791,14 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
                 );
               })}
               <div className="rounded-lg p-2 mb-1.5 flex items-center gap-2 flex-wrap" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑤最終チェック担当</span>
+                <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>③チェック担当</span>
                 <select value={form.editorSecondaryId} onChange={e => setF({ editorSecondaryId: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                   <option value="">未割り当て</option>
                   {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                 </select>
               </div>
-              <div className="rounded-lg p-2 mb-1.5 flex items-center gap-2 flex-wrap" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑥完成動画・キャプション作成担当</span>
-                <select value={form.captionAssigneeId} onChange={e => setF({ captionAssigneeId: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
-                  <option value="">未割り当て</option>
-                  {captionAssigneePool.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                </select>
-              </div>
               <div className="rounded-lg p-2 flex items-center gap-2 flex-wrap" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>⑦投稿担当</span>
+                <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>④投稿担当</span>
                 <select value={form.postAssigneeId} onChange={e => setF({ postAssigneeId: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
                   <option value="">未割り当て</option>
                   {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -3823,7 +2978,7 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
 
       <div className="space-y-3">
         {list.map(r => (
-          <ReelCard key={r.id} reel={r} client={clients.find(c => c.id === r.clientId)} users={users} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} onChange={updateReel} onDelete={deleteReel} onDuplicate={duplicateReelInPlace} canEdit={true} showClient={allClientsMode || showAllMonths} pastCaptions={reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.caption && x.captionDone).map(x => x.caption)} pastInstructions={[...new Set(reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.editInstructions).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(x => x.editInstructions))].slice(0, 10)} pastCaptionInstructions={[...new Set(reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.captionInstruction).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(x => x.captionInstruction))].slice(0, 10)} number={numberMap.get(r.id)} startExpanded={r.id === focusReelId} onDirtyChange={onDirtyChange} />
+          <ReelCard key={r.id} reel={r} client={clients.find(c => c.id === r.clientId)} users={users} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} onChange={updateReel} onDelete={deleteReel} onDuplicate={duplicateReelInPlace} canEdit={true} showClient={allClientsMode || showAllMonths} pastCaptions={reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.caption && x.draftDone).map(x => x.caption)} pastInstructions={[...new Set(reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.editInstructions).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(x => x.editInstructions))].slice(0, 10)} pastCaptionInstructions={[...new Set(reels.filter(x => x.clientId === r.clientId && x.id !== r.id && x.captionInstruction).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).map(x => x.captionInstruction))].slice(0, 10)} number={numberMap.get(r.id)} startExpanded={r.id === focusReelId} onDirtyChange={onDirtyChange} />
         ))}
       </div>
 
@@ -3856,12 +3011,10 @@ const EVENT_TYPES = [
   { key: "edit", label: "編集稼働", color: "#0E90B8" },
 ];
 const EDIT_TASK_OPTIONS = [
-  { key: "all", label: "①②③④まとめて" },
+  { key: "all", label: "編集（工程指定なし）" },
   { key: "cut", label: "①カット" },
-  { key: "telop", label: "②テロップ" },
-  { key: "animation", label: "③アニメーション・演出" },
-  { key: "sfx", label: "④効果音・BGM" },
-  { key: "check", label: "⑤最終チェック" },
+  { key: "draft", label: "②初稿" },
+  { key: "check", label: "③チェック" },
 ];
 
 function emptyCalendarEvent() {
@@ -3881,11 +3034,15 @@ function CalendarWidget({ events, setEvents, users, reels, setReels, clients, on
   const postDeadlineColor = (r) => postDeadlineStage(r).color;
   const postDeadlineStageLabel = (r) => postDeadlineStage(r).label;
   const goToReelStage = (r) => {
-    if (r.captionDone) {
+    if (r.clientConfirmed) {
       onGoTaskSection && onGoTaskSection("post");
       return;
     }
-    const targetId = (r.cutEditorId || r.telopEditorId || r.animationEditorId || r.sfxEditorId || r.editorSecondaryId) ? "dashboard-inprogress" : "dashboard-pickup";
+    if (r.checkSubmitted) {
+      onGoTaskSection && onGoTaskSection("clientcheck");
+      return;
+    }
+    const targetId = (r.cutEditorId || r.draftAssigneeId || r.editorSecondaryId) ? "dashboard-inprogress" : "dashboard-pickup";
     const el = document.getElementById(targetId);
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
   };
@@ -4333,8 +3490,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
   const reelMatchesDashFilter = (r) => {
     if (dashClientFilter && r.clientId !== dashClientFilter) return false;
     if (dashStaffFilter) {
-      const involved = [r.cutEditorId, r.telopEditorId, r.animationEditorId, r.sfxEditorId, r.editorSecondaryId, r.captionAssigneeId, r.postAssigneeId, r.assignedStaffId,
-        ...(r.revisionHistory || []).flatMap(rv => [rv.requestedBy, ...(rv.assignedEditorIds || [])])];
+      const involved = [r.cutEditorId, r.draftAssigneeId, r.editorSecondaryId, r.postAssigneeId, r.assignedStaffId];
       if (!involved.includes(dashStaffFilter)) return false;
     }
     return true;
@@ -4362,46 +3518,15 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
     { label: "制作中", value: inProgress, icon: Clock, tone: "amber" },
   ];
 
-  // 編集指示が記入され、①②③④のいずれかの担当者がまだ決まっていない動画
+  // 編集指示が記入され、①②のいずれかの担当者がまだ決まっていない動画
   // 工程キー → カレンダー登録用のタスク名
-  const ROLE_TASK_KEY = { cutEditorId: "cut", telopEditorId: "telop", animationEditorId: "animation", sfxEditorId: "sfx" };
-  const rolePickupList = (roleKey) => {
-    const active = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.workMode !== "solo");
-    return active.filter(r => {
-      const ordered = editRolesForReel(r);
-      const idx = ordered.findIndex(f => f.key === roleKey);
-      if (idx === -1 || r[roleKey]) return false;
-      return ordered.slice(0, idx).every(f => r[DONE_KEY_FOR_ROLE[f.key]]);
-    }).sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
+  const ROLE_TASK_KEY = { cutEditorId: "cut", draftAssigneeId: "draft" };
+  const rolePickupList = (roleKey, prereqKey) => {
+    return reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r[roleKey] && (!prereqKey || r[prereqKey]))
+      .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
   };
   const cutPickupList = rolePickupList("cutEditorId");
-  const telopPickupList = rolePickupList("telopEditorId");
-  const animationPickupList = rolePickupList("animationEditorId");
-  const sfxPickupList = rolePickupList("sfxEditorId");
-
-  // 一括編集①②③④：一括編集（旧：1人完結）が選択され、まだ担当者が決まっていない動画
-  // 一括編集は1人がすべての必要工程を担当する方式のため、いずれかの工程に既に担当者が割り当て済みの動画は「募集中」に出さない
-  // （一部の工程だけ未割当の状態でも、既に別の担当者が編集を進めている可能性があるため、二重に担当者がついてしまうのを防ぐ）
-  const soloPickupList = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.workMode === "solo"
-    && editRolesForReel(r).every(f => !r[f.key]))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-  const [soloPickupChoice, setSoloPickupChoice] = useState({});
-  const getSoloPickup = (reelId) => soloPickupChoice[reelId] || { editorId: "", startDate: "", endDate: "", startTime: "", endTime: "" };
-  const setSoloPickup = (reelId, patch) => setSoloPickupChoice(prev => ({ ...prev, [reelId]: { ...getSoloPickup(reelId), ...patch } }));
-  const confirmSoloPickup = (reelId) => {
-    const choice = getSoloPickup(reelId);
-    if (!choice.editorId) return;
-    const endDate = choice.endDate || choice.startDate;
-    setReels(prev => prev.map(r => {
-      if (r.id !== reelId) return r;
-      const patch = { ...r };
-      editRolesForReel(r).forEach(f => { patch[f.key] = choice.editorId; });
-      if (choice.startDate) { patch.editStartDate = choice.startDate; patch.editEndDate = endDate; }
-      return patch;
-    }));
-    if (choice.startDate) syncRoleCalendar(setCalendarEvents, reelId, "all", choice.editorId, choice.startDate, endDate, choice.startTime, choice.endTime);
-    setSoloPickupChoice(prev => ({ ...prev, [reelId]: { editorId: "", startDate: "", endDate: "", startTime: "", endTime: "" } }));
-  };
+  const draftPickupList = rolePickupList("draftAssigneeId", "cutDone");
 
   const [rolePickupChoice, setRolePickupChoice] = useState({});
   const rolePickKey = (roleKey, reelId) => `${roleKey}:${reelId}`;
@@ -4421,43 +3546,43 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
     setRolePickupChoice(prev => ({ ...prev, [rolePickKey(roleKey, reelId)]: { editorId: "", startDate: "", endDate: "", startTime: "", endTime: "" } }));
   };
 
-  // 編集中：いずれかの工程が割り当て済みで未完了の動画（分業モード）
-  const inProgressReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.checkSubmitted && r.workMode !== "solo"
-    && (r.cutEditorId || r.telopEditorId || r.animationEditorId || r.sfxEditorId || r.editorSecondaryId) && reelMatchesDashFilter(r))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-
-  // 編集中：一括編集（旧：1人完結）モードの動画は①②③④まとめて1件として表示
-  const inProgressSoloReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.checkSubmitted && r.workMode === "solo"
-    && editRolesForReel(r).some(f => r[f.key]) && reelMatchesDashFilter(r))
+  // 編集中：①または②の担当者が割り当て済みで未完了の動画
+  const inProgressReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.checkSubmitted
+    && (r.cutEditorId || r.draftAssigneeId || r.editorSecondaryId) && reelMatchesDashFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
   const updateReelField = (reelId, patch) => setReels(prev => prev.map(r => r.id === reelId ? { ...r, ...patch } : r));
-  const toggleRoleDoneInline = (r, doneKey) => {
-    if (!canToggleRoleDone(r, doneKey)) return;
-    const nextDone = !r[doneKey];
-    const patch = { [doneKey]: nextDone };
-    if (nextDone) {
-      const stillNeeded = editRolesForReel(r).some(f => {
-        const dk = DONE_KEY_FOR_ROLE[f.key];
-        return dk === doneKey ? false : !r[dk];
-      });
-      if (!stillNeeded) patch.completedStages = Math.max(r.completedStages, 3);
-    } else if (r.completedStages >= 3) {
-      patch.completedStages = 2;
+  const toggleCutDoneInline = (r) => {
+    if (!r.cutDone && !r.cutEditorId) return;
+    const nextDone = !r.cutDone;
+    const patch = { cutDone: nextDone };
+    if (!nextDone) {
+      patch.draftDone = false;
+      if (r.completedStages >= 3) patch.completedStages = 2;
+    } else if (r.draftDone) {
+      patch.completedStages = Math.max(r.completedStages, 3);
     }
+    updateReelField(r.id, patch);
+  };
+  const toggleDraftDoneInline = (r) => {
+    if (!r.draftDone && !(r.draftAssigneeId && r.cutDone)) return;
+    const nextDone = !r.draftDone;
+    const patch = { draftDone: nextDone };
+    if (nextDone) patch.completedStages = Math.max(r.completedStages, 3);
+    else if (r.completedStages >= 3) patch.completedStages = 2;
     updateReelField(r.id, patch);
   };
   const submitCheckInline = (r) => {
     if (r.checkSubmitted) {
-      updateReelField(r.id, { checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(r.completedStages, 3) });
+      updateReelField(r.id, { checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(r.completedStages, 3), clientConfirmed: false, clientConfirmedAt: null });
       return;
     }
     if (!canSubmitCheck(r)) return;
     updateReelField(r.id, { checkSubmitted: true, checkSubmittedAt: new Date().toISOString(), completedStages: Math.max(r.completedStages, 4) });
   };
 
-  // 一括でチェック担当者を指定（カット・テロップ・効果音がすべて完了した動画）
-  const needsChecker = reels.filter(r => editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]) && !r.editorSecondaryId && r.completedStages < 5);
+  // 一括でチェック担当者を指定（①カット・②初稿がすべて完了した動画）
+  const needsChecker = reels.filter(r => r.cutDone && r.draftDone && !r.editorSecondaryId && r.completedStages < 5);
 
   const [selectedForBulk, setSelectedForBulk] = useState([]);
   const [bulkChecker, setBulkChecker] = useState("");
@@ -4719,46 +3844,18 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
 
       {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (
         <div id="dashboard-inprogress" className="rounded-2xl p-5 mb-6" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-          <p className="font-bold mb-3 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><Clock size={16} color="#F6934B" /> 編集中（{inProgressReels.length + inProgressSoloReels.length}）</p>
+          <p className="font-bold mb-3 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><Clock size={16} color="#F6934B" /> 編集中（{inProgressReels.length}）</p>
           <DashFilterBar />
-          {inProgressReels.length === 0 && inProgressSoloReels.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>現在編集中の動画はありません。</p>}
-
-          {inProgressSoloReels.length > 0 && (
-            <div className="grid md:grid-cols-2 gap-1.5 mb-2">
-              {inProgressSoloReels.map(r => {
-                const c = clients.find(x => x.id === r.clientId);
-                const editorId = editRolesForReel(r).map(f => r[f.key]).find(Boolean);
-                const person = users.find(u => u.id === editorId);
-                const allDone = editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]);
-                const pending = (r.revisionHistory || []).length > 0 && r.revisionHistory[r.revisionHistory.length - 1].status === "requested";
-                // ⑤最終チェック担当（editorSecondaryId）が指定されていない間は「チェック中」ではなく「チェック担当者募集中」と表示する
-                const statusLabel = pending ? "修正依頼中" : allDone && r.editorSecondaryId ? "チェック中" : allDone ? "チェック担当者募集中" : "初稿制作中";
-                const statusTone = pending ? { background: "#FCEBEB", color: "#A32D2D" } : allDone && r.editorSecondaryId ? { background: "#F1E9FB", color: "#6B3FA0" } : allDone ? { background: "#FCEEDB", color: "#854F0B" } : { background: "#F0EEE7", color: "#8B897F" };
-                return (
-                  <button key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left rounded-lg p-2 hover:opacity-90" style={{ background: "#EDEBE4" }}>
-                    <p className="font-semibold text-xs break-words">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
-                    <div className="flex items-center gap-1.5 mt-1 flex-wrap"><DeadlineBadges reel={r} /></div>
-                    <div className="flex items-center gap-1.5 mt-1 flex-wrap">
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: "#16171B", color: "#fff" }}>一括編集①②③④：{person ? person.name : "未割当"}</span>
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={statusTone}>{statusLabel}</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {inProgressReels.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>現在編集中の動画はありません。</p>}
 
           <div className="grid md:grid-cols-2 gap-1.5 max-h-96 overflow-y-auto pr-1">
             {inProgressReels.map(r => {
               const c = clients.find(x => x.id === r.clientId);
               const rows = [
-                { label: "①カット", key: "cutEditorId", doneKey: "cutDone", assigneeId: r.cutEditorId },
-                { label: "②テロップ", key: "telopEditorId", doneKey: "telopDone", assigneeId: r.telopEditorId },
-                { label: "③演出", key: "animationEditorId", doneKey: "animationDone", assigneeId: r.animationEditorId, notRequired: !editRolesForReel(r).some(f => f.key === "animationEditorId") },
-                { label: "④効果音", key: "sfxEditorId", doneKey: "sfxDone", assigneeId: r.sfxEditorId, notRequired: !editRolesForReel(r).some(f => f.key === "sfxEditorId") },
-              ].concat([
-                { label: "⑤最終チェック", doneKey: null, assigneeId: r.editorSecondaryId, done: r.checkSubmitted },
-              ]);
+                { label: "①カット", done: r.cutDone, assigneeId: r.cutEditorId },
+                { label: "②初稿", done: r.draftDone, assigneeId: r.draftAssigneeId },
+                { label: "③チェック", done: r.checkSubmitted, assigneeId: r.editorSecondaryId },
+              ];
               return (
                 <div key={r.id} className="rounded-lg p-2" style={{ background: "#FCEEDB" }}>
                   <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left mb-1">
@@ -4767,28 +3864,8 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                   <div className="flex items-center gap-1.5 mb-1 flex-wrap"><DeadlineBadges reel={r} /></div>
                   <div className="flex items-center gap-1 flex-wrap">
                     {rows.map((t, i) => {
-                      if (t.notRequired) {
-                        return <span key={t.label} className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full" style={{ background: "#F0EEE7", color: "#A9A79C" }}>{t.label}：不要</span>;
-                      }
-                      const person = users.find(u => u.id === t.assigneeId);
-                      if (!t.doneKey) {
-                        // ⑤最終チェック（合格/修正依頼のフローがあるため、押すと動画詳細に移動）
-                        const done = !!r.checkSubmitted;
-                        const tone = done ? { background: "#D6F0EA", color: "#0E6B57" } : person ? { background: "#FCEEDB", color: "#854F0B", border: "1px solid #F0C98A" } : { background: "#F0EEE7", color: "#8B897F" };
-                        return (
-                          <React.Fragment key={t.label}>
-                            <button type="button" onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex items-center gap-0.5" style={tone}>
-                              {done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : "：募集中"}
-                            </button>
-                          </React.Fragment>
-                        );
-                      }
-                      const done = !!r[t.doneKey];
-                      const submitted = !!r[SUBMITTED_KEY_FOR_ROLE[t.key]];
-                      const hist = (r.revisionHistory || []).filter(rv => rv.stage === STAGE_KEY_FOR_ROLE[t.key]);
-                      const pendingRev = hist.length > 0 && hist[hist.length - 1].status === "requested";
-                      const statusLabel = done ? "完了" : pendingRev ? "修正依頼中" : submitted ? "チェック待ち" : person ? "作業中" : "募集中";
-                      const tone = done ? { background: "#D6F0EA", color: "#0E6B57" } : pendingRev ? { background: "#FCEBEB", color: "#A32D2D" } : submitted ? { background: "#F1E9FB", color: "#6B3FA0" } : person ? { background: "#FCEEDB", color: "#854F0B", border: "1px solid #F0C98A" } : { background: "#F0EEE7", color: "#8B897F" };
+                      const person = users.find(u => u.id === t.assigneeId) || (t.assigneeId === AI_STAFF_ID ? { name: "AI社員" } : null);
+                      const tone = t.done ? { background: "#D6F0EA", color: "#0E6B57" } : person ? { background: "#FCEEDB", color: "#854F0B", border: "1px solid #F0C98A" } : { background: "#F0EEE7", color: "#8B897F" };
                       return (
                         <React.Fragment key={t.label}>
                           <button
@@ -4798,7 +3875,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                             className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
                             style={tone}
                           >
-                            {done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : ""}（{statusLabel}）
+                            {t.done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : "：募集中"}
                           </button>
                           {i < rows.length - 1 && <span style={{ color: "#C4A876", fontSize: 9 }}>→</span>}
                         </React.Fragment>
@@ -4812,159 +3889,16 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
         </div>
       )}
 
-      {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (() => {
-        const revisionReels = reels.filter(r => (r.revisionHistory || []).length > 0 && r.revisionHistory[r.revisionHistory.length - 1].status === "requested" && r.completedStages < 5 && reelMatchesDashFilter(r));
-        return (
-          <div className="rounded-2xl p-5 mb-6" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-            <p className="font-bold mb-3 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><Sparkles size={16} color="#A32D2D" /> 修正依頼（{revisionReels.length}）</p>
-            <DashFilterBar />
-            {revisionReels.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>現在、修正依頼中の動画はありません。</p>}
-            <div className="grid md:grid-cols-2 gap-2">
-              {revisionReels.map(r => {
-                const c = clients.find(x => x.id === r.clientId);
-                const rv = r.revisionHistory[r.revisionHistory.length - 1];
-                // 依頼者は、実際にボタンを押した人ではなく、その修正が①②③④の工程別のものなら該当工程のチェック担当、⑤最終チェックのものなら⑤最終チェック担当の名前を表示する
-                const requestedByUser = users.find(u => u.id === revisionRequesterId(r, rv));
-                const assignedNames = (rv.assignedEditorIds || []).map(id => users.find(u => u.id === id)?.name).filter(Boolean);
-                return (
-                  <div key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="cursor-pointer text-left text-xs p-2.5 rounded-xl hover:bg-black/5" style={{ background: "#FCEBEB" }}>
-                    <p className="font-semibold break-words mb-1">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "テーマ未設定"} <Badge tone={r.workMode === "solo" ? "gray" : "purple"}>{r.workMode === "solo" ? "一括編集" : "分業"}</Badge></p>
-                    <div className="flex items-center gap-1.5 mb-1 flex-wrap"><DeadlineBadges reel={r} /></div>
-                    <p style={{ color: "#A32D2D" }}>第{rv.revisionNumber}回修正 ・ 依頼者：{requestedByUser?.name || "不明"}</p>
-                    <p style={{ color: "#8B897F" }}>依頼先：{assignedNames.length > 0 ? assignedNames.join("・") : "未割当"}</p>
-                    <p className="mt-1 line-clamp-2" style={{ color: "#5F5E5A" }}>{rv.memo}</p>
-                    {rv.videoUrl && (
-                      <a href={rv.videoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#fff", color: "#A32D2D" }}>
-                        <Link2 size={11} /> 修正説明動画を見る
-                      </a>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
-
-      {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (() => {
-        const recheckReels = reels.filter(r => (r.revisionHistory || []).length > 0 && r.revisionHistory[r.revisionHistory.length - 1].status === "resubmitted" && !r.checkSubmitted && r.completedStages < 5 && reelMatchesDashFilter(r));
-        return (
-          <div className="rounded-2xl p-5 mb-6" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-            <p className="font-bold mb-3 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><CircleCheck size={16} color="#0E90B8" /> 修正チェック（{recheckReels.length}）</p>
-            <DashFilterBar />
-            {recheckReels.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>現在、再チェック待ちの動画はありません。</p>}
-            <div className="grid md:grid-cols-2 gap-2">
-              {recheckReels.map(r => {
-                const c = clients.find(x => x.id === r.clientId);
-                const rv = r.revisionHistory[r.revisionHistory.length - 1];
-                // 依頼者は、その修正が①②③④の工程別のものなら該当工程のチェック担当、⑤最終チェックのものなら⑤最終チェック担当の名前を表示する
-                const checker = users.find(u => u.id === revisionRequesterId(r, rv));
-                return (
-                  <div key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="cursor-pointer text-left text-xs p-2.5 rounded-xl hover:bg-black/5" style={{ background: "#D6F0EA" }}>
-                    <p className="font-semibold break-words mb-1">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "テーマ未設定"} <Badge tone={r.workMode === "solo" ? "gray" : "purple"}>{r.workMode === "solo" ? "一括編集" : "分業"}</Badge></p>
-                    <div className="flex items-center gap-1.5 mb-1 flex-wrap"><DeadlineBadges reel={r} /></div>
-                    <p style={{ color: "#0E6B57" }}>第{rv.revisionNumber}回修正 ・ 再提出済み</p>
-                    <p style={{ color: "#8B897F" }}>依頼者（チェック担当）：{checker?.name || "未割当"}</p>
-                    {rv.videoUrl && (
-                      <a href={rv.videoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#fff", color: "#0E6B57" }}>
-                        <Link2 size={11} /> 修正説明動画を見る
-                      </a>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
-
-      {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (() => {
-        // 分業モードで、各工程（①②③④）の初稿がすでに提出され、チェック担当の確認待ちになっているものを一覧表示する
-        const stageCheckWaitItems = reels
-          .filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.workMode !== "solo" && reelMatchesDashFilter(r))
-          .flatMap(r => editRolesForReel(r)
-            .filter(f => r[SUBMITTED_KEY_FOR_ROLE[f.key]] && !r[DONE_KEY_FOR_ROLE[f.key]])
-            .map(f => ({ reel: r, field: f }))
-          )
-          .sort((a, b) => (a.reel.deadline || "9999-99-99").localeCompare(b.reel.deadline || "9999-99-99"));
-        return (
-          <div className="rounded-2xl p-5 mb-6" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-            <p className="font-bold mb-1 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><Eye size={16} color="#854F0B" /> 初稿チェック待ち（{stageCheckWaitItems.length}） <Badge tone="purple">分業のみ</Badge></p>
-            <p className="text-[11px] mb-3" style={{ color: "#8B897F" }}>この欄は「分業」（工程ごとに担当・チェックを行う編集方式）の動画のみを表示します。「一括編集」の動画は、①〜④の担当者が作業を終えると下の「⑤最終チェック担当の指定」欄に表示されます。</p>
-            <DashFilterBar />
-            {stageCheckWaitItems.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>現在、初稿チェック待ちの工程はありません。</p>}
-            <div className="grid md:grid-cols-2 gap-2">
-              {stageCheckWaitItems.map(({ reel: r, field: f }) => {
-                const c = clients.find(x => x.id === r.clientId);
-                const editorName = users.find(u => u.id === r[f.key])?.name || "未割当";
-                const checkerName = users.find(u => u.id === r[CHECKER_KEY_FOR_ROLE[f.key]])?.name;
-                return (
-                  <button key={`${r.id}:${f.key}`} onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left text-xs p-2.5 rounded-xl hover:bg-black/5" style={{ background: "#FCEEDB" }}>
-                    <p className="font-semibold break-words mb-1">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
-                    <div className="flex items-center gap-1.5 mb-1 flex-wrap"><DeadlineBadges reel={r} /></div>
-                    <p style={{ color: "#854F0B" }}>{f.label}・初稿提出済み（提出者：{editorName}）</p>
-                    <p style={{ color: "#8B897F" }}>チェック担当：{checkerName || "未設定（工程内で選択してください）"}</p>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        );
-      })()}
-
       {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (
         <div id="dashboard-pickup" className="rounded-2xl p-5 mb-6" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
           <p className="font-bold mb-2 flex items-center gap-1.5" style={{ fontFamily: "'Space Grotesk', sans-serif" }}><MessageSquare size={16} color="#D6248A" /> 編集指示一覧</p>
           <div className="rounded-xl px-3 py-2 mb-4 text-center" style={{ background: "#FBE4F1" }}>
-            <span className="text-sm font-bold" style={{ color: "#96185E" }}>編集の工程は ①カット → ②テロップ → ③アニメーション・演出 → ④効果音・BGM → ⑤最終チェック の順番で進みます</span>
-          </div>
-
-          <div>
-            <p className="inline-block text-base font-bold mb-2 px-3 py-1.5 rounded-lg" style={{ color: "#16171B", background: "#EDEBE4" }}>一括編集①②③④　編集者募集中（一括編集の動画）</p>
-            {soloPickupList.length === 0 && <p className="text-xs mb-4" style={{ color: "#8B897F" }}>担当者待ちの動画はありません。</p>}
-            <div className="space-y-1.5 mb-2 max-h-80 overflow-y-auto pr-1">
-              {soloPickupList.map(r => {
-                const c = clients.find(x => x.id === r.clientId);
-                const choice = getSoloPickup(r.id);
-                return (
-                  <div key={r.id} className="rounded-lg p-2" style={{ background: "#FAF8F3" }}>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="font-semibold text-xs hover:underline text-left">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "（テーマ未設定）"}</button>
-                      <DeadlineBadges reel={r} />
-                    </div>
-                    <p className="text-[11px] mt-0.5 whitespace-pre-wrap line-clamp-3" style={{ color: "#5F5E5A" }}>{r.editInstructions || "編集指示未入力"}</p>
-                    {r.referenceVideoUrl && (
-                      <a href={r.referenceVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
-                        <Link2 size={11} /> 参考動画を見る
-                      </a>
-                    )}
-                    <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                      <select value={choice.editorId} onChange={e => setSoloPickup(r.id, { editorId: e.target.value })} className={inputCls} style={{ ...inputStyle, width: 140, fontSize: 11, padding: "5px 8px" }}>
-                        <option value="">動画編集者を選択</option>
-                        {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                      </select>
-                      <TextInput type="date" value={choice.startDate} onChange={e => setSoloPickup(r.id, { startDate: e.target.value })} title="開始日（カレンダーに反映されます）" style={{ width: 120, fontSize: 11, padding: "5px 8px" }} />
-                      <span className="text-xs shrink-0" style={{ color: "#8B897F" }}>〜</span>
-                      <TextInput type="date" value={choice.endDate} onChange={e => setSoloPickup(r.id, { endDate: e.target.value })} title="終了日（省略時は開始日と同じ）" style={{ width: 120, fontSize: 11, padding: "5px 8px" }} />
-                      <TextInput type="time" step={600} value={choice.startTime} onChange={e => setSoloPickup(r.id, { startTime: e.target.value })} title="開始時刻（任意）" style={{ width: 95, fontSize: 11, padding: "5px 8px" }} />
-                      <span className="text-xs shrink-0" style={{ color: "#8B897F" }}>〜</span>
-                      <TextInput type="time" step={600} value={choice.endTime} onChange={e => setSoloPickup(r.id, { endTime: e.target.value })} title="終了時刻（任意）" style={{ width: 95, fontSize: 11, padding: "5px 8px" }} />
-                      <VoiceScheduleButton onResult={(fields) => setSoloPickup(r.id, fields)} />
-                      <button onClick={() => confirmSoloPickup(r.id)} disabled={!choice.editorId} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>
-                        一括編集①②③④を担当する
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <span className="text-sm font-bold" style={{ color: "#96185E" }}>編集の工程は ①カット → ②初稿 → ③チェック → ④投稿 の順番で進みます</span>
           </div>
 
           {[
             { roleKey: "cutEditorId", label: "①カット編集者募集中", list: cutPickupList, tone: { color: "#96185E", background: "#FBE4F1" }, btnLabel: "①カットを担当する" },
-            { roleKey: "telopEditorId", label: "②テロップ編集者募集中", list: telopPickupList, tone: { color: "#854F0B", background: "#FCEEDB" }, btnLabel: "②テロップを担当する" },
-            { roleKey: "animationEditorId", label: "③アニメーション・演出の編集者募集中", list: animationPickupList, tone: { color: "#6B3FA0", background: "#F1E9FB" }, btnLabel: "③アニメーション・演出を担当する" },
-            { roleKey: "sfxEditorId", label: "④効果音・BGMの編集者募集中", list: sfxPickupList, tone: { color: "#0E6B57", background: "#D6F0EA" }, btnLabel: "④効果音・BGMを担当する" },
+            { roleKey: "draftAssigneeId", label: "②初稿編集者募集中", list: draftPickupList, tone: { color: "#854F0B", background: "#FCEEDB" }, btnLabel: "②初稿を担当する" },
           ].map((section, sIdx) => (
             <div key={section.roleKey} className={sIdx > 0 ? "mt-3" : ""}>
               <p className="inline-block text-base font-bold mb-2 px-3 py-1.5 rounded-lg" style={{ color: section.tone.color, background: section.tone.background }}>{section.label}</p>
@@ -4977,10 +3911,6 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                     <div key={r.id} className="rounded-lg p-2" style={{ background: "#FAF8F3" }}>
                       <div className="flex items-center gap-2 flex-wrap">
                         <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="font-semibold text-xs hover:underline text-left">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "（テーマ未設定）"}</button>
-                        {(() => {
-                          const totalWl = [r.cutWorkload, r.telopWorkload, r.animationWorkload, r.sfxWorkload, r.checkWorkload].reduce((s, v) => s + (parseFloat(v) || 0), 0);
-                          return totalWl > 0 ? <Badge tone="amber">合計工数 {totalWl}</Badge> : null;
-                        })()}
                         <DeadlineBadges reel={r} />
                       </div>
                       <p className="text-[11px] mt-0.5 whitespace-pre-wrap line-clamp-3" style={{ color: "#5F5E5A" }}>{r.editInstructions || "編集指示未入力"}</p>
@@ -5014,26 +3944,21 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
 
           {(["editor", "shooter", "designer", "admin"].some(r => (currentUser.roles || []).includes(r))) && (
             <>
-              <p className="inline-block text-base font-bold mb-2 mt-3 px-3 py-1.5 rounded-lg" style={{ color: "#0E6B57", background: "#D6F0EA" }}>⑤最終チェック担当の指定（①②③④完了済み）</p>
+              <p className="inline-block text-base font-bold mb-2 mt-3 px-3 py-1.5 rounded-lg" style={{ color: "#0E6B57", background: "#D6F0EA" }}>③チェック担当の指定（①②完了済み）</p>
               {needsChecker.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>対象の動画はありません。</p>}
               {needsChecker.length > 0 && (
                 <>
                   <div className="space-y-1.5 mb-3 max-h-80 overflow-y-auto pr-1">
                     {needsChecker.map(r => {
                       const c = clients.find(x => x.id === r.clientId);
-                      const names = editRolesForReel(r).map(f => `${f.label}：${users.find(u => u.id === r[f.key])?.name || "未割当"}`).join(" ・ ");
+                      const names = `①カット：${users.find(u => u.id === r.cutEditorId)?.name || "AI社員"} ・ ②初稿：${users.find(u => u.id === r.draftAssigneeId)?.name || "AI社員"}`;
                       const isAdmin = (currentUser.roles || []).includes("admin");
                       return (
                         <div key={r.id} className="rounded-lg p-2" style={{ background: "#FAF8F3" }}>
                           <div className="flex items-center gap-2 flex-wrap">
                             {isAdmin && <input type="checkbox" checked={selectedForBulk.includes(r.id)} onChange={() => toggleBulk(r.id)} title="一括指定に含める" />}
                             <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="font-semibold text-xs hover:underline text-left">{r.rush && "🔥 "}{c?.companyName} ・ {r.theme || "（テーマ未設定）"}</button>
-                            <Badge tone={r.workMode === "solo" ? "gray" : "purple"}>{r.workMode === "solo" ? "一括編集" : "分業"}</Badge>
-                            {(() => {
-                              const totalWl = [r.cutWorkload, r.telopWorkload, r.sfxWorkload, r.checkWorkload].reduce((s, v) => s + (parseFloat(v) || 0), 0);
-                              return totalWl > 0 ? <Badge tone="amber">合計工数 {totalWl}</Badge> : null;
-                            })()}
-                                                <DeadlineBadges reel={r} />
+                            <DeadlineBadges reel={r} />
                           </div>
                           <p className="text-[11px] mt-0.5 truncate" style={{ color: "#8B897F" }}>{names}</p>
                           <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
@@ -5049,7 +3974,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                             <TextInput type="time" step={600} value={getCheckerChoice(r.id).endTime} onChange={e => setCheckerChoiceField(r.id, { endTime: e.target.value })} title="終了時刻（任意）" style={{ width: 95, fontSize: 11, padding: "5px 8px" }} />
                             <VoiceScheduleButton onResult={(fields) => setCheckerChoiceField(r.id, fields)} />
                             <button onClick={() => confirmIndividualChecker(r.id)} disabled={!getCheckerChoice(r.id).editorId} className="text-[11px] font-semibold px-2.5 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>
-                              ⑤最終チェックを担当する
+                              ③チェックを担当する
                             </button>
                           </div>
                         </div>
@@ -5178,11 +4103,10 @@ function ResearchPage({ clients, reels, setReels }) {
     setRegisterStatus("");
     setSelectedReelId("");
     try {
-      const pastCaptions = clientReels.filter(r => r.caption && r.captionDone).map(r => r.caption);
+      const pastCaptions = clientReels.filter(r => r.caption && r.draftDone).map(r => r.caption);
       const text = await callApi("/api/caption", {
         clientName: captionClient.companyName,
         clientBusiness: captionClient.business,
-        ngExpressions: captionClient.ngExpressions,
         genre: captionGenre,
         purpose: captionPurpose,
         memo: captionMemo,
@@ -5313,7 +4237,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const reelMatchesTaskFilter = (r) => {
     if (taskClientFilter && r.clientId !== taskClientFilter) return false;
     if (taskStaffFilter) {
-      const involved = [r.cutEditorId, r.telopEditorId, r.animationEditorId, r.sfxEditorId, r.editorSecondaryId, r.captionAssigneeId, r.postAssigneeId, r.assignedStaffId];
+      const involved = [r.cutEditorId, r.draftAssigneeId, r.editorSecondaryId, r.postAssigneeId, r.assignedStaffId];
       if (!involved.includes(taskStaffFilter)) return false;
     }
     return true;
@@ -5340,37 +4264,51 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const cutWaitList = activeReels.filter(r => !r.cutDone && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
-  // ②テロップ待ち：カットは完了、テロップがまだ完了していない動画
-  const telopWaitList = activeReels.filter(r => r.cutDone && !r.telopDone && reelMatchesTaskFilter(r))
+  // ②初稿待ち：カットは完了、初稿がまだ完了していない動画
+  const draftWaitList = activeReels.filter(r => r.cutDone && !r.draftDone && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
-  // ③アニメーション・演出待ち：カットは完了、演出が必要な編集タイプでまだ完了していない動画
-  const animationWaitList = activeReels.filter(r => r.cutDone && editRolesForReel(r).some(f => f.key === "animationEditorId") && !r.animationDone && reelMatchesTaskFilter(r))
+  // ③チェック待ち：①②がすべて完了し、まだ提出されていない動画
+  const checkWaitList = activeReels.filter(r => r.cutDone && r.draftDone && !r.checkSubmitted && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
-  // ④効果音・BGM待ち：カットは完了、効果音が必要な編集タイプでまだ完了していない動画
-  const sfxWaitList = activeReels.filter(r => r.cutDone && editRolesForReel(r).some(f => f.key === "sfxEditorId") && !r.sfxDone && reelMatchesTaskFilter(r))
+  // クライアントの確認待ち：③チェックは完了したが、クライアントの確認がまだの動画
+  const clientCheckWaitList = reels.filter(r => r.checkSubmitted && !r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
-  // ⑤最終チェック待ち：必要な①②③④がすべて完了し、まだ提出されていない動画
-  const checkWaitList = activeReels.filter(r => editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]) && !r.checkSubmitted && reelMatchesTaskFilter(r))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-
-  // ⑥キャプション作成待ち：⑤最終チェックまで完了し、キャプションがまだ作られていない動画
-  const captionWaitList = reels.filter(r => r.completedStages >= 4 && r.completedStages < 5 && !r.captionDone && reelMatchesTaskFilter(r))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-
-  // ⑦投稿待ち：キャプションは完成しているが、まだ投稿されていない動画（コピーしてすぐ使える）
-  const postWaitList = reels.filter(r => r.captionDone && r.completedStages < 5 && reelMatchesTaskFilter(r))
+  // ④投稿待ち：クライアントの確認は完了しているが、まだ投稿されていない動画
+  const postWaitList = reels.filter(r => r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
   const [copiedId, setCopiedId] = useState("");
-  // ⑦投稿待ちの一覧をコンパクトにするため、投稿URL入力欄は既定で折りたたんでおく
+  // ④投稿待ちの一覧をコンパクトにするため、投稿URL入力欄は既定で折りたたんでおく
   const [expandedPostUrlIds, setExpandedPostUrlIds] = useState(() => new Set());
   const togglePostUrlExpanded = (id) => setExpandedPostUrlIds(prev => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  // 押し間違い防止のための二回タップ確認（クライアント確認完了・投稿待ちの各ボタン共通）
+  const [pendingConfirm, setPendingConfirm] = useState({});
+  const confirmKey = (reelId, action) => `${reelId}:${action}`;
+  const handleDoubleTap = (reelId, action, onConfirm) => {
+    const key = confirmKey(reelId, action);
+    if (pendingConfirm[key]) {
+      setPendingConfirm(prev => { const next = { ...prev }; delete next[key]; return next; });
+      onConfirm();
+    } else {
+      setPendingConfirm(prev => ({ ...prev, [key]: true }));
+      setTimeout(() => {
+        setPendingConfirm(prev => {
+          if (!prev[key]) return prev;
+          const next = { ...prev }; delete next[key]; return next;
+        });
+      }, 4000);
+    }
+  };
+  const isPendingConfirm = (reelId, action) => !!pendingConfirm[confirmKey(reelId, action)];
+  const confirmClientCheck = (r) => {
+    setReels(prev => prev.map(x => x.id === r.id ? { ...x, clientConfirmed: true, clientConfirmedAt: new Date().toISOString() } : x));
+  };
   const copyCaption = async (r) => {
     try {
       await navigator.clipboard.writeText(r.caption);
@@ -5386,9 +4324,9 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const recentPostedList = reels.filter(r => r.completedStages >= 5 && r.postedDate && r.postedDate >= oneMonthAgoStr)
     .sort((a, b) => (b.postedDate || "").localeCompare(a.postedDate || ""));
 
-  // 選択した編集者が現在進めている案件（カット・テロップ・効果音・修正チェックいずれかで担当している、未完了の動画すべて）
+  // 選択した編集者が現在進めている案件（①カット・②初稿・③チェックいずれかで担当している、未完了の動画すべて）
   const editorCases = editorFilter
-    ? reels.filter(r => r.completedStages < 5 && (r.cutEditorId === editorFilter || r.telopEditorId === editorFilter || r.animationEditorId === editorFilter || r.sfxEditorId === editorFilter || r.editorSecondaryId === editorFilter))
+    ? reels.filter(r => r.completedStages < 5 && (r.cutEditorId === editorFilter || r.draftAssigneeId === editorFilter || r.editorSecondaryId === editorFilter))
       .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
     : [];
   const selectedEditor = editors.find(u => u.id === editorFilter);
@@ -5404,19 +4342,13 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   );
 
   const roleSummary = (r) => {
+    const nameOf = (id) => (id === AI_STAFF_ID ? "AI社員" : users.find(u => u.id === id)?.name) || "未割当";
     const parts = [
-      `①カット：${users.find(u => u.id === r.cutEditorId)?.name || "未割当"}`,
-      `②テロップ：${users.find(u => u.id === r.telopEditorId)?.name || "未割当"}`,
+      `①カット：${nameOf(r.cutEditorId)}`,
+      `②初稿：${nameOf(r.draftAssigneeId)}`,
+      `③チェック：${nameOf(r.editorSecondaryId)}`,
+      `④投稿：${nameOf(r.postAssigneeId)}`,
     ];
-    if (editRolesForReel(r).some(f => f.key === "animationEditorId")) {
-      parts.push(`③演出：${users.find(u => u.id === r.animationEditorId)?.name || "未割当"}`);
-    }
-    if (editRolesForReel(r).some(f => f.key === "sfxEditorId")) {
-      parts.push(`④効果音：${users.find(u => u.id === r.sfxEditorId)?.name || "未割当"}`);
-    }
-    parts.push(`⑤チェック：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}`);
-    parts.push(`⑥キャプション：${users.find(u => u.id === r.captionAssigneeId)?.name || "未割当"}`);
-    parts.push(`⑦投稿：${users.find(u => u.id === r.postAssigneeId)?.name || "未割当"}`);
     return parts.join(" ・ ");
   };
 
@@ -5452,9 +4384,9 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         )}
       </div>
 
-      {(showAll || ["cut", "telop", "animation", "sfx", "check", "caption", "post"].includes(section)) && (
+      {(showAll || ["cut", "draft", "check", "clientcheck", "post"].includes(section)) && (
         <div className="flex items-center gap-2 mb-4 flex-wrap">
-          <span className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>①〜⑦の絞り込み：</span>
+          <span className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>①〜④の絞り込み：</span>
           <select value={taskStaffFilter} onChange={e => setTaskStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">スタッフ（全員）</option>
             {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -5473,7 +4405,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         <div className="space-y-4">
           {editors.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>編集者が登録されていません。</p>}
           {editors.map(ed => {
-            const cases = reels.filter(r => r.completedStages < 5 && (r.cutEditorId === ed.id || r.telopEditorId === ed.id || r.animationEditorId === ed.id || r.sfxEditorId === ed.id || r.editorSecondaryId === ed.id));
+            const cases = reels.filter(r => r.completedStages < 5 && (r.cutEditorId === ed.id || r.draftAssigneeId === ed.id || r.editorSecondaryId === ed.id));
             return (
               <div key={ed.id} className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
                 <div className="flex items-center justify-between mb-2">
@@ -5486,11 +4418,9 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
                     const c = clients.find(x => x.id === r.clientId);
                     const myRoles = [
                       { key: "cutEditorId", doneKey: "cutDone", label: "①カット" },
-                      { key: "telopEditorId", doneKey: "telopDone", label: "②テロップ" },
-                      { key: "animationEditorId", doneKey: "animationDone", label: "③アニメーション・演出" },
-                      { key: "sfxEditorId", doneKey: "sfxDone", label: "④効果音・BGM" },
+                      { key: "draftAssigneeId", doneKey: "draftDone", label: "②初稿" },
                     ].filter(f => r[f.key] === ed.id);
-                    if (r.editorSecondaryId === ed.id) myRoles.push({ key: "editorSecondaryId", doneKey: null, label: "⑤最終チェック" });
+                    if (r.editorSecondaryId === ed.id) myRoles.push({ key: "editorSecondaryId", doneKey: null, label: "③チェック" });
                     return (
                       <button key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left text-xs p-2.5 rounded-lg hover:bg-black/5" style={{ background: "#FAF8F3" }}>
                         <p className="font-semibold">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
@@ -5523,10 +4453,8 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
               const c = clients.find(x => x.id === r.clientId);
               const roleNames = [];
               if (r.cutEditorId === editorFilter) roleNames.push("①カット");
-              if (r.telopEditorId === editorFilter) roleNames.push("②テロップ");
-              if (r.animationEditorId === editorFilter) roleNames.push("③アニメーション・演出");
-              if (r.sfxEditorId === editorFilter) roleNames.push("④効果音・BGM");
-              if (r.editorSecondaryId === editorFilter) roleNames.push("⑤最終チェック");
+              if (r.draftAssigneeId === editorFilter) roleNames.push("②初稿");
+              if (r.editorSecondaryId === editorFilter) roleNames.push("③チェック");
               const role = roleNames.join("＋");
               return (
                 <button key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left text-xs p-2.5 rounded-lg hover:bg-black/5" style={{ background: "#FAF8F3" }}>
@@ -5594,46 +4522,61 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
 
         {(showAll || section === "cut") && (
         <TaskCard title="①カット待ち" icon={Scissors} tone="#0E90B8" count={cutWaitList.length}>
-          {simpleList(cutWaitList, r => `担当：${users.find(u => u.id === r.cutEditorId)?.name || "未割当"}`)}
+          {simpleList(cutWaitList, r => `担当：${users.find(u => u.id === r.cutEditorId)?.name || (r.cutEditorId === AI_STAFF_ID ? "AI社員" : "未割当")}`)}
         </TaskCard>
         )}
 
-        {(showAll || section === "telop") && (
-        <TaskCard title="②テロップ待ち" icon={MessageCircle} tone="#0E90B8" count={telopWaitList.length}>
-          {simpleList(telopWaitList, r => `担当：${users.find(u => u.id === r.telopEditorId)?.name || "未割当"}`)}
-        </TaskCard>
-        )}
-
-        {(showAll || section === "animation") && (
-        <TaskCard title="③アニメーション・演出待ち" icon={Sparkles} tone="#0E90B8" count={animationWaitList.length}>
-          {simpleList(animationWaitList, r => `担当：${users.find(u => u.id === r.animationEditorId)?.name || "未割当"}`)}
-        </TaskCard>
-        )}
-
-        {(showAll || section === "sfx") && (
-        <TaskCard title="④効果音・BGM待ち" icon={Megaphone} tone="#0E90B8" count={sfxWaitList.length}>
-          {simpleList(sfxWaitList, r => `担当：${users.find(u => u.id === r.sfxEditorId)?.name || "未割当"}`)}
+        {(showAll || section === "draft") && (
+        <TaskCard title="②初稿待ち" icon={MessageCircle} tone="#0E90B8" count={draftWaitList.length}>
+          {simpleList(draftWaitList, r => `担当：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}`)}
         </TaskCard>
         )}
 
         {(showAll || section === "check") && (
-        <TaskCard title="⑤最終チェック待ち" icon={ClipboardList} tone="#0E90B8" count={checkWaitList.length}>
+        <TaskCard title="③チェック待ち" icon={ClipboardList} tone="#0E90B8" count={checkWaitList.length}>
           {simpleList(checkWaitList, r => `担当：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}`)}
         </TaskCard>
         )}
 
-        {(showAll || section === "caption") && (
-        <TaskCard title="⑥キャプション作成待ち" icon={Sparkles} tone="#F6934B" count={captionWaitList.length}>
-          {simpleList(captionWaitList)}
+        {(showAll || section === "clientcheck") && (
+        <TaskCard title="クライアントの確認待ち" icon={Eye} tone="#0E6B57" count={clientCheckWaitList.length}>
+          {clientCheckWaitList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>クライアントの確認待ちの動画はありません。</p>}
+          {clientCheckWaitList.map(r => {
+            const c = clients.find(x => x.id === r.clientId);
+            const pending = isPendingConfirm(r.id, "clientConfirm");
+            return (
+              <div key={r.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3" }}>
+                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
+                  <p className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
+                  {r.finalVideoUrl && (
+                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
+                      <Link2 size={11} /> 完成動画を見る
+                    </a>
+                  )}
+                </button>
+                <div className="flex justify-end mt-1.5">
+                  <button
+                    onClick={() => handleDoubleTap(r.id, "clientConfirm", () => confirmClientCheck(r))}
+                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1"
+                    style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
+                  >
+                    <CircleCheck size={12} /> {pending ? "もう一度押して確定" : "確認完了"}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </TaskCard>
         )}
 
         {(showAll || section === "post") && (
-        <TaskCard title="⑦投稿待ち" icon={Send} tone="#D6248A" count={postWaitList.length}>
+        <TaskCard title="④投稿待ち" icon={Send} tone="#D6248A" count={postWaitList.length}>
           {postWaitList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>投稿待ちの動画はありません。</p>}
           {postWaitList.map(r => {
             const c = clients.find(x => x.id === r.clientId);
             const updateReelField = (patch) => setReels(prev => prev.map(x => x.id === r.id ? { ...x, ...patch } : x));
+            const pendingScheduled = isPendingConfirm(r.id, "postScheduled");
+            const pendingPosted = isPendingConfirm(r.id, "posted");
             return (
               <div key={r.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3" }}>
                 <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
@@ -5641,7 +4584,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
                   <p className="mt-0.5" style={{ color: "#A9A79C", fontSize: 10 }}>{roleSummary(r)}</p>
                 </button>
                 <div className="flex items-center gap-2 flex-wrap mt-1.5">
-                  <span className="text-xs font-semibold shrink-0" style={{ color: "#5F5E5A" }}>⑦投稿担当</span>
+                  <span className="text-xs font-semibold shrink-0" style={{ color: "#5F5E5A" }}>④投稿担当</span>
                   <select value={r.postAssigneeId || ""} onChange={e => updateReelField({ postAssigneeId: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120, fontSize: 11, padding: "5px 8px" }}>
                     <option value="">未割り当て</option>
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -5657,13 +4600,22 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
                     {copiedId === r.id ? <CircleCheck size={12} /> : <Copy size={12} />} {copiedId === r.id ? "コピーしました" : "キャプションをコピー"}
                   </button>
                   <button
-                    onClick={() => updateReelField({ postedDate: r.postedDate || new Date().toISOString().slice(0, 10), completedStages: 5 })}
-                    disabled={!r.checkSubmitted || !r.postAssigneeId}
-                    title={!r.checkSubmitted ? "⑤最終チェックが完了してから投稿完了にできます" : !r.postAssigneeId ? "⑦投稿担当を選択してから投稿完了にできます" : ""}
+                    onClick={() => handleDoubleTap(r.id, "postScheduled", () => updateReelField({ postScheduled: true, postScheduledAt: new Date().toISOString() }))}
+                    disabled={!r.postAssigneeId}
+                    title={!r.postAssigneeId ? "④投稿担当を選択してください" : ""}
                     className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 disabled:opacity-40"
-                    style={{ background: "#0E90B8" }}
+                    style={{ background: r.postScheduled ? "#6B3FA0" : pendingScheduled ? "#A32D2D" : "#F6934B" }}
                   >
-                    <CircleCheck size={12} /> 投稿完了
+                    <CircleCheck size={12} /> {r.postScheduled ? "投稿予約済み" : pendingScheduled ? "もう一度押して確定" : "投稿予約完了"}
+                  </button>
+                  <button
+                    onClick={() => handleDoubleTap(r.id, "posted", () => updateReelField({ postedDate: r.postedDate || new Date().toISOString().slice(0, 10), completedStages: 5 }))}
+                    disabled={!r.postAssigneeId}
+                    title={!r.postAssigneeId ? "④投稿担当を選択してから投稿完了にできます" : ""}
+                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 disabled:opacity-40"
+                    style={{ background: pendingPosted ? "#A32D2D" : "#0E90B8" }}
+                  >
+                    <CircleCheck size={12} /> {pendingPosted ? "もう一度押して確定" : "投稿済み"}
                   </button>
                 </div>
                 <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #DEDACD" }}>
@@ -5901,8 +4853,8 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
   const updateMyShootUnitPay = (reelId, value) => {
     setReels(prev => prev.map(r => r.id === reelId ? { ...r, shootUnitPay: value } : r));
   };
-  // 動画編集者（①〜④・一括編集）は、この案件専用の単価（経理管理・動画制作管理と同じ項目）を自分の実績ページからも編集できる
-  // （⑤最終チェック・⑥キャプション作成・⑦投稿には案件別単価の項目が無いため、こちらは引き続き表示のみ）
+  // 動画編集者（①②）は、この案件専用の単価（経理管理・動画制作管理と同じ項目）を自分の実績ページからも編集できる
+  // （③チェック・④投稿には案件別単価の項目が無いため、こちらは引き続き表示のみ）
   const updateMyEditUnitPay = (reelId, projectRateKey, value) => {
     if (!projectRateKey) return;
     setReels(prev => prev.map(r => r.id === reelId ? { ...r, [projectRateKey]: value } : r));
@@ -5943,8 +4895,8 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
 
   // 工程の内訳（グリッド＋明細一覧）の共通表示。経理管理の各区分カードと同じ見た目にする
   // selfEditableKeys：この一覧の中で、本人が単価を直接編集できる工程キーの一覧（省略時は編集不可・表示のみ）。
-  // ⑤最終チェックのcheckUnitPayは経理管理の新しい「報酬単価設定」ページで統括管理者が管理する想定のため、
-  // 自分の実績ページでは（動画編集①〜④・一括編集以外は）あえて編集不可のままにしている
+  // ③チェックのcheckUnitPayは経理管理の新しい「報酬単価設定」ページで統括管理者が管理する想定のため、
+  // 自分の実績ページでは（動画編集①②以外は）あえて編集不可のままにしている
   const renderStageGrid = (stagesArr, row, selfEditableKeys) => (
     <>
       <div className="grid sm:grid-cols-4 gap-1.5 mt-2">
@@ -6054,24 +5006,20 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
       <div className="rounded-2xl p-3 mb-4" style={{ background: "#FAF8F3", border: "1px solid #EFEDE4" }}>
         <p className="text-[11px] font-semibold mb-1.5" style={{ color: "#8B897F" }}>{monthLabel(effectiveMonth)}の単価（統括管理者が設定）</p>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]" style={{ color: "#59564B" }}>
-          {isEditorRole && <span>一括編集：¥{(parseFloat(rate.soloRate) || 0).toLocaleString()}／件</span>}
           {isEditorRole && <span>①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件</span>}
-          {isEditorRole && <span>②テロップ：¥{(parseFloat(rate.telopRate) || 0).toLocaleString()}／件</span>}
-          {isEditorRole && <span>③アニメーション：¥{(parseFloat(rate.animationRate) || 0).toLocaleString()}／件</span>}
-          {isEditorRole && <span>④効果音：¥{(parseFloat(rate.sfxRate) || 0).toLocaleString()}／件</span>}
-          {isDirector && <span>⑤チェック：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件</span>}
+          {isEditorRole && <span>②初稿：¥{(parseFloat(rate.draftRate) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件</span>}
           {isDirector && <span>ディレクター手入力時給：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（時給）：¥{(parseFloat(rate.shootRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（1件あたり）：¥{(parseFloat(rate.shootProjectRate) || 0).toLocaleString()}／件</span>}
-          {isSns && <span>⑥キャプション作成：¥{(parseFloat(rate.captionRate) || 0).toLocaleString()}／件</span>}
-          {isSns && <span>⑦投稿：¥{(parseFloat(rate.postRate) || 0).toLocaleString()}／件</span>}
+          {isSns && <span>④投稿：¥{(parseFloat(rate.postRate) || 0).toLocaleString()}／件</span>}
         </div>
       </div>
 
       {isDirector && (
         <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
           <p className="font-bold mb-1 flex items-center gap-1.5"><UserCog size={16} color="#5B5FC7" /> ディレクター実績</p>
-          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>⑤最終チェック（＋⑥完成動画・キャプション作成をあなたが担当した分）の自動集計に加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
+          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>③チェックの自動集計に加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
           <div className="rounded-xl p-3 mb-2" style={{ background: "#FAF8F3" }}>
             <div className="flex items-center justify-between flex-wrap gap-2">
               <p className="text-sm font-semibold">{monthLabel(effectiveMonth)}の実績</p>
@@ -6105,14 +5053,14 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
       {isEditorRole && (
         <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
           <p className="font-bold mb-1 flex items-center gap-1.5"><Scissors size={16} color="#0E90B8" /> 動画編集者実績</p>
-          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>①〜④の各工程を1件完了するごとに、単価がそのまま加算されます（⑤最終チェックの実績はディレクターの項目に計上されます）。下の一覧に表示される金額は、この案件専用の単価としてあなた自身で直接編集できます（経理管理・動画制作管理にも反映されます。未入力の場合は統括管理者が設定した月の単価が適用されます）。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
+          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>①②の各工程を1件完了するごとに、単価がそのまま加算されます（③チェックの実績はディレクターの項目に計上されます）。下の一覧に表示される金額は、この案件専用の単価としてあなた自身で直接編集できます（経理管理・動画制作管理にも反映されます。未入力の場合は統括管理者が設定した月の単価が適用されます）。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
           {!myEditorRow && myEditorLog.items.length === 0 && myEditorProject.items.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>{monthLabel(effectiveMonth)}の実績はまだありません。</p>}
           <div className="rounded-xl p-3 mb-2" style={{ background: "#FAF8F3" }}>
             <div className="flex items-center justify-between flex-wrap gap-2">
               <p className="text-sm font-semibold">{monthLabel(effectiveMonth)}の実績</p>
               {editorTotal > 0 && <Badge tone="teal">支払い見込み ¥{Math.round(editorTotal).toLocaleString()}</Badge>}
             </div>
-            {renderStageGrid(EDITOR_STAGES, myEditorRow, ["solo", "cut", "telop", "animation", "sfx"])}
+            {renderStageGrid(EDITOR_STAGES, myEditorRow, ["cut", "draft"])}
           </div>
           <ManualProjectLogEditor
             items={myEditorProject.items} total={myEditorProject.total} editable
@@ -6203,7 +5151,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
       {isSns && (
         <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
           <p className="font-bold mb-1 flex items-center gap-1.5"><Send size={16} color="#D6248A" /> SNS運用担当実績</p>
-          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>⑥完成動画・キャプション作成（あなたが担当した分）、⑦投稿を1件完了するごとに、単価がそのまま加算されます。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
+          <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>④投稿を1件完了するごとに、単価がそのまま加算されます。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を、あなた自身で登録・編集できます。</p>
           {!mySnsRow && mySnsLog.items.length === 0 && mySnsProject.items.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>{monthLabel(effectiveMonth)}の実績はまだありません。</p>}
           <div className="rounded-xl p-3 mb-2" style={{ background: "#FAF8F3" }}>
             <div className="flex items-center justify-between flex-wrap gap-2">
@@ -6244,7 +5192,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
               <thead><tr><th>合計</th></tr></thead>
               <tbody><tr><td>¥{Math.round(directorTotal).toLocaleString()}</td></tr></tbody>
             </table>
-            <p className="staff-report-meta">⑤最終チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+            <p className="staff-report-meta">③チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
             {renderStageTableForPdf(myDirectorRow)}
             {renderProjectLogTableForPdf(myDirectorProject.items)}
             {renderHourlyLogTableForPdf(myDirectorLog.items)}
@@ -6260,7 +5208,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
               <tbody><tr><td>¥{Math.round(editorTotal).toLocaleString()}</td></tr></tbody>
             </table>
             <p className="staff-report-meta">
-              一括編集：¥{(parseFloat(rate.soloRate) || 0).toLocaleString()}／件　①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件　②テロップ：¥{(parseFloat(rate.telopRate) || 0).toLocaleString()}／件　③アニメーション：¥{(parseFloat(rate.animationRate) || 0).toLocaleString()}／件　④効果音：¥{(parseFloat(rate.sfxRate) || 0).toLocaleString()}／件
+              ①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件　②初稿：¥{(parseFloat(rate.draftRate) || 0).toLocaleString()}／件
             </p>
             {renderStageTableForPdf(myEditorRow)}
             {renderProjectLogTableForPdf(myEditorProject.items)}
@@ -6309,7 +5257,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
               <thead><tr><th>合計</th></tr></thead>
               <tbody><tr><td>¥{Math.round(snsTotal).toLocaleString()}</td></tr></tbody>
             </table>
-            <p className="staff-report-meta">⑥キャプション作成単価：¥{(parseFloat(rate.captionRate) || 0).toLocaleString()}／件　⑦投稿単価：¥{(parseFloat(rate.postRate) || 0).toLocaleString()}／件</p>
+            <p className="staff-report-meta">④投稿単価：¥{(parseFloat(rate.postRate) || 0).toLocaleString()}／件</p>
             {renderStageTableForPdf(mySnsRow)}
             {renderProjectLogTableForPdf(mySnsProject.items)}
             {renderHourlyLogTableForPdf(mySnsLog.items)}
@@ -6447,7 +5395,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
     });
   };
 
-  // ⑤最終チェック通知メールの宛先設定（id="default"の1行だけを使う）
+  // ③チェック通知メールの宛先設定（id="default"の1行だけを使う）
   const notifySettings = notificationSettings.find(n => n.id === "default") || emptyNotificationSettings();
   const upsertNotifySettings = (patch) => {
     setNotificationSettings(prev => {
@@ -6469,8 +5417,8 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
   const shooterUsers = users.filter(u => (u.roles || []).includes("shooter"));
   const snsUsers = users.filter(u => (u.roles || []).includes("sns"));
 
-  // ============ 動画編集者実績（①〜④の自動集計、＋手入力の時給×稼働時間、＋動画制作管理に無いその他案件の手入力） ============
-  // ⑤最終チェックはディレクターの項目に計上するため、自動集計にはここには含めない
+  // ============ 動画編集者実績（①②の自動集計、＋手入力の時給×稼働時間、＋動画制作管理に無いその他案件の手入力） ============
+  // ③チェックはディレクターの項目に計上するため、自動集計にはここには含めない
   const editorRows = computeStaffSummaries(reels, clients, editorUsers, rate, EDITOR_STAGES, editorFilter, calendarEvents, effectiveMonth);
   const allEditorRows = computeStaffSummaries(reels, clients, editorUsers, rate, EDITOR_STAGES, "", calendarEvents, effectiveMonth);
   const editorLogSummaries = computeLogSummaries(editorUsers, editorLogs, effectiveMonth, editorFilter, "workDate");
@@ -6478,19 +5426,8 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
   const editorProjectSummaries = computeManualProjectSummaries(editorUsers, manualProjectLogs, "editor", effectiveMonth, editorFilter);
   const allEditorProjectSummaries = computeManualProjectSummaries(editorUsers, manualProjectLogs, "editor", effectiveMonth, "");
   const editorExpenseTotal = allEditorRows.reduce((sum, s) => sum + s.totalAmount, 0) + allEditorLogSummaries.reduce((sum, s) => sum + s.total, 0) + allEditorProjectSummaries.reduce((sum, s) => sum + s.total, 0);
-  // 案件別単価設定：スタッフごとの一覧とは別に、対象月の編集案件をまとめて選択できる一覧（担当編集者に関わらず全件をここに集約する）
-  // 編集が完了しているかどうかに関わらず、その月に登録された案件をすべて対象にする（スタッフごとの一覧＝上のeditorRows等とは別の集計）
-  const allEditItems = buildEditPriceItems(reels, clients, users, rate, effectiveMonth);
-  // この一覧専用の絞り込み（クライアント・スタッフ）。未選択なら全件表示する
-  const [editItemClientFilter, setEditItemClientFilter] = useState("");
-  const [editItemStaffFilter, setEditItemStaffFilter] = useState("");
-  const filteredEditItems = allEditItems.filter(it =>
-    (!editItemClientFilter || it.clientId === editItemClientFilter) &&
-    (!editItemStaffFilter || it.userId === editItemStaffFilter)
-  );
-  const editItemClientOptions = [...new Map(allEditItems.map(it => [it.clientId, it.client])).entries()]
-    .filter(([id]) => id)
-    .sort((a, b) => (a[1] || "").localeCompare(b[1] || "", "ja"));
+  // 単価設定・案件ごとの個別単価編集は「報酬単価設定」ページ（RateSettingsPage）に一本化したため、
+  // この経理管理ページでは編集用の案件一覧・一括設定UIは持たない
 
   const addEditorLog = (staffId) => {
     setEditorLogs(prev => [...prev, emptyEditorLog(staffId, effectiveMonth)]);
@@ -6502,38 +5439,10 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
     setEditorLogs(prev => prev.filter(l => l.id !== id));
   };
 
-  // 動画編集（①〜④・一括編集）の案件別単価：この案件専用の単価を直接上書き編集する（未入力ならその月の単価設定が適用される）
-  const updateEditUnitPay = (reelId, projectRateKey, value) => {
-    if (!projectRateKey) return;
-    setReels(prev => prev.map(r => r.id === reelId ? { ...r, [projectRateKey]: value } : r));
-  };
-  // 複数の案件をチェックボックスでまとめて選択し、一括で単価を設定するための選択状態（キーは「案件ID:単価項目名」）
-  const [selectedEditItems, setSelectedEditItems] = useState(new Set());
-  const [bulkEditPrice, setBulkEditPrice] = useState("");
-  const toggleEditItem = (itemKey) => {
-    setSelectedEditItems(prev => {
-      const next = new Set(prev);
-      if (next.has(itemKey)) next.delete(itemKey); else next.add(itemKey);
-      return next;
-    });
-  };
-  const applyBulkEditPrice = () => {
-    if (selectedEditItems.size === 0 || bulkEditPrice === "") return;
-    const patchesByReel = {};
-    selectedEditItems.forEach(itemKey => {
-      const sepIdx = itemKey.indexOf(":");
-      const reelId = itemKey.slice(0, sepIdx);
-      const projectRateKey = itemKey.slice(sepIdx + 1);
-      patchesByReel[reelId] = { ...(patchesByReel[reelId] || {}), [projectRateKey]: bulkEditPrice };
-    });
-    setReels(prev => prev.map(r => patchesByReel[r.id] ? { ...r, ...patchesByReel[r.id] } : r));
-    setSelectedEditItems(new Set());
-    setBulkEditPrice("");
-  };
-
-  // ============ ディレクター実績（⑤最終チェック＋⑥をディレクターが担当した分の自動集計、＋手入力の時給×稼働時間、＋その他案件の手入力） ============
-  const directorStaffRows = computeStaffSummaries(reels, clients, directorUsers, rate, DIRECTOR_STAGES, directorFilter, calendarEvents, effectiveMonth);
-  const allDirectorStaffRows = computeStaffSummaries(reels, clients, directorUsers, rate, DIRECTOR_STAGES, "", calendarEvents, effectiveMonth);
+  // ============ ディレクター実績（③チェックの自動集計（報酬が発生するのはこれだけ）、＋手入力の時給×稼働時間、＋その他案件の手入力） ============
+  // PAID_DIRECTOR_STAGES（③チェックのみ）を使う
+  const directorStaffRows = computeStaffSummaries(reels, clients, directorUsers, rate, PAID_DIRECTOR_STAGES, directorFilter, calendarEvents, effectiveMonth);
+  const allDirectorStaffRows = computeStaffSummaries(reels, clients, directorUsers, rate, PAID_DIRECTOR_STAGES, "", calendarEvents, effectiveMonth);
   const directorLogSummaries = computeLogSummaries(directorUsers, directorLogs, effectiveMonth, directorFilter, "workDate");
   const allDirectorLogSummaries = computeLogSummaries(directorUsers, directorLogs, effectiveMonth, "", "workDate");
   const directorProjectSummaries = computeManualProjectSummaries(directorUsers, manualProjectLogs, "director", effectiveMonth, directorFilter);
@@ -6573,9 +5482,11 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
     setShootLogs(prev => prev.filter(l => l.id !== id));
   };
 
-  // ============ SNS運用担当実績（⑥をSNS運用担当が担当した分＋⑦投稿の自動集計、＋手入力の時給×稼働時間、＋その他案件の手入力） ============
-  const snsRows = computeStaffSummaries(reels, clients, snsUsers, rate, SNS_STAGES, snsFilter, calendarEvents, effectiveMonth);
-  const allSnsRows = computeStaffSummaries(reels, clients, snsUsers, rate, SNS_STAGES, "", calendarEvents, effectiveMonth);
+  // ============ SNS運用担当実績（④投稿は報酬が発生しないため自動集計には含めない。手入力の時給×稼働時間、＋その他案件の手入力のみ） ============
+  // ④投稿は報酬が発生しないため、経理管理の自動集計からは除外する（PAID_SNS_STAGESは空）。
+  // 手入力の時給ログ・その他案件ログ（実際に発生した別の作業の報酬）は、SNS運用担当であっても引き続き記録・集計できる
+  const snsRows = computeStaffSummaries(reels, clients, snsUsers, rate, PAID_SNS_STAGES, snsFilter, calendarEvents, effectiveMonth);
+  const allSnsRows = computeStaffSummaries(reels, clients, snsUsers, rate, PAID_SNS_STAGES, "", calendarEvents, effectiveMonth);
   const snsLogSummaries = computeLogSummaries(snsUsers, snsLogs, effectiveMonth, snsFilter, "workDate");
   const allSnsLogSummaries = computeLogSummaries(snsUsers, snsLogs, effectiveMonth, "", "workDate");
   const snsProjectSummaries = computeManualProjectSummaries(snsUsers, manualProjectLogs, "sns", effectiveMonth, snsFilter);
@@ -6685,7 +5596,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
       <div className="rounded-2xl p-4 mb-4 flex items-center justify-between flex-wrap gap-2" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <div>
           <p className="font-bold mb-1 flex items-center gap-1.5"><DollarSign size={16} color="#854F0B" /> 報酬単価設定</p>
-          <p className="text-[11px]" style={{ color: "#A9A79C" }}>動画編集（①〜④・一括編集）と⑤最終チェックの単価を、月・クライアント・担当者で絞り込みながら、案件ごとに個別または一括で設定できるページです。</p>
+          <p className="text-[11px]" style={{ color: "#A9A79C" }}>動画編集（①②）・③チェックの単価（案件ごとの個別・一括設定を含む）と、撮影・ディレクター手入力実績の時給（既定値）を、まとめて設定できるページです。</p>
         </div>
         {onOpenRateSettings && (
           <button type="button" onClick={onOpenRateSettings} className="text-xs font-semibold px-3 py-2 rounded-lg text-white flex items-center gap-1.5 shrink-0" style={{ background: "#854F0B" }}>
@@ -6695,8 +5606,8 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
       </div>
 
       <div className="rounded-2xl p-4 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-        <p className="font-bold mb-1 flex items-center gap-1.5"><Mail size={16} color="#0E90B8" /> ⑤最終チェック通知メール</p>
-        <p className="text-[11px] mb-2" style={{ color: "#A9A79C" }}>案件が①〜④の工程をすべて完了し、⑤最終チェック待ちになったタイミングで、下に登録したメールアドレス宛に自動でお知らせメールを送信します。複数のアドレスに送りたい場合は、カンマ（,）区切りで入力してください。空欄のままにすると通知メールは送信されません。</p>
+        <p className="font-bold mb-1 flex items-center gap-1.5"><Mail size={16} color="#0E90B8" /> ③チェック通知メール</p>
+        <p className="text-[11px] mb-2" style={{ color: "#A9A79C" }}>案件が①②の工程をすべて完了し、③チェック待ちになったタイミングで、下に登録したメールアドレス宛に自動でお知らせメールを送信します。複数のアドレスに送りたい場合は、カンマ（,）区切りで入力してください。空欄のままにすると通知メールは送信されません。</p>
         <div className="flex items-center gap-2 flex-wrap">
           <TextInput
             value={notifyEmailsDraft}
@@ -6751,20 +5662,12 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
 
       <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <p className="font-bold mb-1 flex items-center gap-1.5"><UserCog size={16} color="#5B5FC7" /> ディレクター実績集計</p>
-        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>⑤最終チェック（＋⑥完成動画・キャプション作成をディレクターが担当した分）を1件完了するごとに、下の単価を加算します。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を登録できます（自分の実績ページから本人が入力することもできます）。</p>
+        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>③チェックを1件完了するごとに、上部の「報酬単価設定」ページで設定した単価が加算されます。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を登録できます（自分の実績ページから本人が入力することもできます）。</p>
         <div className="flex items-center gap-2 flex-wrap mb-3">
           <select value={directorFilter} onChange={e => setDirectorFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">ディレクター（全員）</option>
             {directorUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-2 mb-3">
-          <Field label={`${monthLabel(effectiveMonth)}の⑤最終チェック単価`}>
-            <TextInput type="number" value={rate.checkRate} onChange={e => upsertRate({ checkRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label={`${monthLabel(effectiveMonth)}の手入力実績の時給（既定値）`}>
-            <TextInput type="number" value={rate.directorHourlyRate} onChange={e => upsertRate({ directorHourlyRate: e.target.value })} placeholder="円／時間" />
-          </Field>
         </div>
         <div className="space-y-3">
           {directorUsers.filter(u => !directorFilter || u.id === directorFilter).map(u => {
@@ -6819,72 +5722,12 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
 
       <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <p className="font-bold mb-1 flex items-center gap-1.5"><Scissors size={16} color="#0E90B8" /> 動画編集者実績集計</p>
-        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>①〜④の各工程を1件完了するごとに、下で設定した単価をそのまま加算して金額を計算します（⑤最終チェックの実績はディレクターの項目に計上されます）。案件ごとの一覧では、個別の案件だけ単価を上書き指定することもでき、複数の案件をチェックボックスで選択してまとめて単価を設定することもできます（未入力の案件には、その月の単価設定がそのまま適用されます）。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を登録できます（自分の実績ページから本人が入力することもできます）。</p>
+        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>①②の各工程を1件完了するごとに、上部の「報酬単価設定」ページで設定した単価が加算されます（③チェックの実績はディレクターの項目に計上されます）。単価の設定・案件ごとの個別単価は「報酬単価設定」ページで行います。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を登録できます（自分の実績ページから本人が入力することもできます）。</p>
         <div className="flex items-center gap-2 flex-wrap mb-3">
           <select value={editorFilter} onChange={e => setEditorFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">編集者（全員）</option>
             {editorUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
-        </div>
-
-        <p className="text-xs font-semibold mb-1.5" style={{ color: "#8B897F" }}>{monthLabel(effectiveMonth)}の単価設定（1件完了ごとの定額）</p>
-        <div className="grid sm:grid-cols-3 md:grid-cols-5 gap-2 mb-3">
-          <Field label="一括編集単価（①②③④まとめて）">
-            <TextInput type="number" value={rate.soloRate} onChange={e => upsertRate({ soloRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label="①カット単価（分業）">
-            <TextInput type="number" value={rate.cutRate} onChange={e => upsertRate({ cutRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label="②テロップ単価（分業）">
-            <TextInput type="number" value={rate.telopRate} onChange={e => upsertRate({ telopRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label="③アニメーション・演出単価（分業）">
-            <TextInput type="number" value={rate.animationRate} onChange={e => upsertRate({ animationRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label="④効果音・BGM単価（分業）">
-            <TextInput type="number" value={rate.sfxRate} onChange={e => upsertRate({ sfxRate: e.target.value })} placeholder="円" />
-          </Field>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap mb-3 p-2.5 rounded-xl" style={{ background: "#F4F2EA" }}>
-          <CheckSquare size={14} color="#8B897F" />
-          <span className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>案件ごとの単価をまとめて設定：{selectedEditItems.size}件選択中</span>
-          <span style={{ color: "#8B897F" }}>¥</span>
-          <TextInput type="number" value={bulkEditPrice} onChange={e => setBulkEditPrice(e.target.value)} placeholder="単価" style={{ width: 100 }} />
-          <button type="button" disabled={selectedEditItems.size === 0 || bulkEditPrice === ""} onClick={applyBulkEditPrice} className="text-xs font-semibold px-3 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD" }}>選択した案件にまとめて設定</button>
-          {selectedEditItems.size > 0 && <button type="button" onClick={() => setSelectedEditItems(new Set())} className="text-xs px-2 py-1.5" style={{ color: "#8B897F" }}>選択解除</button>}
-        </div>
-
-        <div className="mb-4">
-          <div className="flex items-center justify-between flex-wrap gap-2 mb-1">
-            <p className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>登録済みの案件から選択（{monthLabel(effectiveMonth)}に登録された案件を、編集完了前後を問わずまとめて表示・{filteredEditItems.length}件）</p>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <select value={editItemClientFilter} onChange={e => setEditItemClientFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 150 }}>
-                <option value="">クライアント（全て）</option>
-                {editItemClientOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-              </select>
-              <select value={editItemStaffFilter} onChange={e => setEditItemStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 140 }}>
-                <option value="">スタッフ（全て）</option>
-                {editorUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
-            </div>
-          </div>
-          <div className="rounded-xl p-2 space-y-1" style={{ background: "#FAF8F3", border: "1px solid #EFEDE4", maxHeight: 220, overflowY: "auto" }}>
-            {filteredEditItems.length === 0 && <p className="text-[11px] px-1 py-2" style={{ color: "#A9A79C" }}>条件に一致する編集案件はありません。</p>}
-            {filteredEditItems.map((it, i) => {
-              const itemKey = `${it.reelId}:${it.projectRateKey}`;
-              return (
-                <div key={itemKey + "_all_" + i} className="flex items-center gap-2 text-xs px-2 py-1.5 rounded-lg" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                  <input type="checkbox" checked={selectedEditItems.has(itemKey)} onChange={() => toggleEditItem(itemKey)} />
-                  <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: it.done ? "#E3F3EE" : "#F0EEE7", color: it.done ? "#0E8F6F" : "#8B897F", fontSize: 10 }}>{it.done ? "完了" : "未完了"}</span>
-                  <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: "#F0EEE7", color: "#8B897F", fontSize: 10 }}>{it.userName}</span>
-                  <span className="truncate flex-1">{it.client}／{it.theme}（{it.stageLabel}）</span>
-                  <span style={{ color: "#8B897F" }}>¥</span>
-                  <TextInput type="number" value={it.unitPayRaw} onChange={e => updateEditUnitPay(it.reelId, it.projectRateKey, e.target.value)} placeholder={String(Math.round(it.amount))} style={{ width: 90 }} />
-                </div>
-              );
-            })}
-          </div>
         </div>
 
         {editorUsers.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>動画編集者の役割を持つスタッフが登録されていません。</p>}
@@ -6913,24 +5756,6 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
                     );
                   })}
                 </div>
-                {EDITOR_STAGES.some(stage => row.byStage[stage.key]) && (
-                  <div className="mb-2">
-                    <p className="text-[11px] font-semibold mb-1" style={{ color: "#8B897F" }}>案件別単価（未入力は月の単価設定が適用されます）</p>
-                    <div className="space-y-1">
-                      {EDITOR_STAGES.flatMap(stage => row.byStage[stage.key]?.items || []).map((it, i) => {
-                        const itemKey = `${it.reelId}:${it.projectRateKey}`;
-                        return (
-                          <div key={itemKey + "_" + i} className="flex items-center gap-2 text-xs px-2 py-1.5 rounded-lg" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                            <input type="checkbox" checked={selectedEditItems.has(itemKey)} onChange={() => toggleEditItem(itemKey)} />
-                            <span className="truncate flex-1">{it.client}／{it.theme}（{it.stageLabel}）</span>
-                            <span style={{ color: "#8B897F" }}>¥</span>
-                            <TextInput type="number" value={it.unitPayRaw} onChange={e => updateEditUnitPay(it.reelId, it.projectRateKey, e.target.value)} placeholder={String(Math.round(it.amount))} style={{ width: 90 }} />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
                 <ManualProjectLogEditor
                   items={projectSummary.items} total={projectSummary.total} editable
                   onAdd={() => addManualProjectLog(u.id, "editor")}
@@ -6959,20 +5784,12 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
 
       <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <p className="font-bold mb-1 flex items-center gap-1.5"><Camera size={16} color="#854F0B" /> 撮影担当実績集計（手動編集可）</p>
-        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>撮影担当の報酬は、①案件別の1件あたりの報酬、②動画制作管理に登録の無いその他案件（案件×単価）、③撮影日別の時給×稼働時間、の3種類で管理します。①は撮影完了とした案件が自動的に一覧表示され、動画製作管理で撮影単価・撮影時間が入力されていればその金額が初期値になりますが、金額はここで自由に直接入力・上書きできます。②③はここで手動で登録します（②③は自分の実績ページから本人が入力することもできます）。</p>
+        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>撮影担当の報酬は、①案件別の1件あたりの報酬、②動画制作管理に登録の無いその他案件（案件×単価）、③撮影日別の時給×稼働時間、の3種類で管理します。①は撮影完了とした案件が自動的に一覧表示され、動画製作管理で撮影単価・撮影時間が入力されていればその金額が初期値になりますが、金額はここで自由に直接入力・上書きできます（基本の撮影単価は上部の「報酬単価設定」ページで設定します）。②③はここで手動で登録します（②③は自分の実績ページから本人が入力することもできます）。</p>
         <div className="flex items-center gap-2 flex-wrap mb-3">
           <select value={shootStaffFilter} onChange={e => setShootStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">撮影（全員）</option>
             {shooterUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-3 mb-3">
-          <Field label={`${monthLabel(effectiveMonth)}の撮影単価（時給）`}>
-            <TextInput type="number" value={rate.shootRate} onChange={e => upsertRate({ shootRate: e.target.value })} placeholder="円／時間" />
-          </Field>
-          <Field label={`${monthLabel(effectiveMonth)}の撮影単価（1件あたり・時間未入力の案件の既定値）`}>
-            <TextInput type="number" value={rate.shootProjectRate} onChange={e => upsertRate({ shootProjectRate: e.target.value })} placeholder="円／件" />
-          </Field>
         </div>
         <div className="space-y-3">
           {shooterUsers.filter(u => !shootStaffFilter || u.id === shootStaffFilter).map(u => {
@@ -7030,47 +5847,25 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
 
       <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <p className="font-bold mb-1 flex items-center gap-1.5"><Send size={16} color="#D6248A" /> SNS運用担当実績集計</p>
-        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>⑥完成動画・キャプション作成（SNS運用担当が担当した分）、⑦投稿を1件完了するごとに、下で設定した単価をそのまま加算して金額を計算します。加えて、動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績を登録できます（自分の実績ページから本人が入力することもできます）。</p>
+        <p className="text-[11px] mb-3" style={{ color: "#A9A79C" }}>④投稿は報酬が発生しないため、この集計には含まれません。動画制作管理に登録の無いその他案件（案件×単価）と、日付・時給×稼働時間・内訳の手入力実績（実際に発生した別の報酬）のみ、ここで登録・管理できます（自分の実績ページから本人が入力することもできます）。</p>
         <div className="flex items-center gap-2 flex-wrap mb-3">
           <select value={snsFilter} onChange={e => setSnsFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">SNS運用担当（全員）</option>
             {snsUsers.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
           </select>
         </div>
-        <div className="grid sm:grid-cols-2 gap-2 mb-3">
-          <Field label="⑥完成動画・キャプション作成単価">
-            <TextInput type="number" value={rate.captionRate} onChange={e => upsertRate({ captionRate: e.target.value })} placeholder="円" />
-          </Field>
-          <Field label="⑦投稿単価">
-            <TextInput type="number" value={rate.postRate} onChange={e => upsertRate({ postRate: e.target.value })} placeholder="円" />
-          </Field>
-        </div>
 
         {snsUsers.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>SNS運用担当の役割を持つスタッフが登録されていません。</p>}
         <div className="space-y-3">
           {snsUsers.filter(u => !snsFilter || u.id === snsFilter).map(u => {
-            const row = snsRows.find(x => x.user.id === u.id) || { byStage: {}, totalAmount: 0 };
             const logSummary = snsLogSummaries.find(x => x.user.id === u.id) || { items: [], total: 0 };
             const projectSummary = snsProjectSummaries.find(x => x.user.id === u.id) || { items: [], total: 0 };
-            const total = row.totalAmount + logSummary.total + projectSummary.total;
+            const total = logSummary.total + projectSummary.total;
             return (
               <div key={u.id} className="rounded-xl p-3" style={{ background: "#FAF8F3" }}>
                 <div className="flex items-center justify-between flex-wrap gap-2">
                   <p className="text-sm font-semibold">{u.name}</p>
                   {total > 0 && <Badge tone="teal">支払い見込み ¥{Math.round(total).toLocaleString()}</Badge>}
-                </div>
-                <div className="grid sm:grid-cols-2 gap-1.5 mt-2 mb-2">
-                  {SNS_STAGES.map(stage => {
-                    const d = row.byStage[stage.key];
-                    if (!d) return null;
-                    return (
-                      <div key={stage.key} className="rounded-lg p-2 text-center" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
-                        <p className="text-[10px]" style={{ color: "#8B897F" }}>{stage.label}</p>
-                        <p className="text-sm font-bold">{d.count}本</p>
-                        {d.hasRate && <p className="text-[10px]" style={{ color: "#8B897F" }}>¥{Math.round(d.amount).toLocaleString()}</p>}
-                      </div>
-                    );
-                  })}
                 </div>
                 <ManualProjectLogEditor
                   items={projectSummary.items} total={projectSummary.total} editable
@@ -7107,7 +5902,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
             <thead><tr><th>ディレクター合計</th></tr></thead>
             <tbody><tr><td>¥{Math.round(directorStaffRows.reduce((sum, s) => sum + s.totalAmount, 0) + directorLogSummaries.reduce((sum, s) => sum + s.total, 0) + directorProjectSummaries.reduce((sum, s) => sum + s.total, 0)).toLocaleString()}</td></tr></tbody>
           </table>
-          <p className="staff-report-meta">⑤最終チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+          <p className="staff-report-meta">③チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
           {renderCategoryRowsForPdf(directorUsers.filter(u => !directorFilter || u.id === directorFilter), directorStaffRows, directorLogSummaries, directorProjectSummaries)}
         </div>
       </PrintPortal>
@@ -7119,7 +5914,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
             <tbody><tr><td>¥{Math.round(editorRows.reduce((sum, s) => sum + s.totalAmount, 0) + editorLogSummaries.reduce((sum, s) => sum + s.total, 0) + editorProjectSummaries.reduce((sum, s) => sum + s.total, 0)).toLocaleString()}</td></tr></tbody>
           </table>
           <p className="staff-report-meta">
-            一括編集：¥{(parseFloat(rate.soloRate) || 0).toLocaleString()}／件　①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件　②テロップ：¥{(parseFloat(rate.telopRate) || 0).toLocaleString()}／件　③アニメーション：¥{(parseFloat(rate.animationRate) || 0).toLocaleString()}／件　④効果音：¥{(parseFloat(rate.sfxRate) || 0).toLocaleString()}／件
+            ①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件　②初稿：¥{(parseFloat(rate.draftRate) || 0).toLocaleString()}／件
           </p>
           {renderCategoryRowsForPdf(editorUsers.filter(u => !editorFilter || u.id === editorFilter), editorRows, editorLogSummaries, editorProjectSummaries)}
         </div>
@@ -7142,7 +5937,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
             <thead><tr><th>SNS経費合計</th></tr></thead>
             <tbody><tr><td>¥{Math.round(snsRows.reduce((sum, s) => sum + s.totalAmount, 0) + snsLogSummaries.reduce((sum, s) => sum + s.total, 0) + snsProjectSummaries.reduce((sum, s) => sum + s.total, 0)).toLocaleString()}</td></tr></tbody>
           </table>
-          <p className="staff-report-meta">⑥キャプション作成単価：¥{(parseFloat(rate.captionRate) || 0).toLocaleString()}／件　⑦投稿単価：¥{(parseFloat(rate.postRate) || 0).toLocaleString()}／件</p>
+          <p className="staff-report-meta">④投稿は報酬が発生しないため、この明細には含まれません（その他案件・手入力実績のみ記載）。</p>
           {renderCategoryRowsForPdf(snsUsers.filter(u => !snsFilter || u.id === snsFilter), snsRows, snsLogSummaries, snsProjectSummaries)}
         </div>
       </PrintPortal>
@@ -7278,16 +6073,39 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
   );
 }
 
-// 経理管理「報酬単価設定」専用ページ。動画編集（①〜④・一括編集）と⑤最終チェックの単価を、
+// 経理管理「報酬単価設定」専用ページ。動画編集（①②）と③チェックの単価を、
 // 月・クライアント・担当者で絞り込みながら、個別または複数選択してまとめて設定できる。
 // 未入力の案件には、その案件の登録月に対応する「基本単価（月ごとの既定値）」がそのまま適用される。
 function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRates, calendarEvents, onBack }) {
   const monthOptions = collectPerformanceMonthOptions(reels, calendarEvents, []);
   const [monthFilter, setMonthFilter] = useState(monthOptions[0] || currentYearMonth());
   const [clientFilter, setClientFilter] = useState("");
-  const [staffFilter, setStaffFilter] = useState("");
+  // 担当者は工程ごとに個別に複数選択できるようにする（例：①カットの担当Aさんと、③チェックの担当Bさんを同時に絞り込みたい、という使い方のため）。
+  // 工程（①カット／②初稿／③チェック）ごとに、それぞれ専用の
+  // 担当者絞り込み欄（常に表示・複数選択可）を用意する。stageStaffFiltersは { [工程キー]: Set<担当者ID> } の形。
+  const [stageStaffFilters, setStageStaffFilters] = useState({});
+  // 工程ごとの絞り込みに加えて、絞り込まれた一覧そのものを担当者のチェックボックスでさらに絞り込めるようにする
+  // （検索ボックスではなく、現在の一覧に実際に出ている担当者の中からチェックで選ぶ方式）
+  const [resultStaffFilter, setResultStaffFilter] = useState(new Set());
+  const toggleResultStaffFilter = (userId) => {
+    setResultStaffFilter(prev => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId); else next.add(userId);
+      return next;
+    });
+  };
   const [selectedItems, setSelectedItems] = useState(new Set());
   const [bulkPrice, setBulkPrice] = useState("");
+  const toggleStageStaffFilter = (stageKey, userId) => {
+    setStageStaffFilters(prev => {
+      const next = new Set(prev[stageKey] || []);
+      if (next.has(userId)) next.delete(userId); else next.add(userId);
+      return { ...prev, [stageKey]: next };
+    });
+  };
+  const clearStageStaffFilter = (stageKey) => {
+    setStageStaffFilters(prev => ({ ...prev, [stageKey]: new Set() }));
+  };
 
   // monthFilterが「すべての月」（空文字）の間は、基本単価がどの月のものか決まらないため編集欄を表示しない
   const rate = monthFilter ? (payRates.find(p => p.yearMonth === monthFilter) || emptyPayRate(monthFilter)) : null;
@@ -7301,16 +6119,32 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
   };
 
   const allItems = buildRateSettingItems(reels, clients, users, payRates);
-  const filteredItems = allItems.filter(it =>
-    (!monthFilter || it.yearMonth === monthFilter) &&
-    (!clientFilter || it.clientId === clientFilter) &&
-    (!staffFilter || it.userId === staffFilter)
-  );
+  // 月・クライアントの絞り込みは全工程共通で適用。工程ごとの担当者絞り込み（stageStaffFilters[工程キー]）は、
+  // その工程の項目だけに適用され、未選択（空）の工程はその工程の全担当者を対象とする。
+  const filteredItems = allItems.filter(it => {
+    if (monthFilter && it.yearMonth !== monthFilter) return false;
+    if (clientFilter && it.clientId !== clientFilter) return false;
+    const sel = stageStaffFilters[it.stageKey];
+    if (sel && sel.size > 0 && !sel.has(it.userId)) return false;
+    return true;
+  });
+  // 工程ごとの絞り込み結果（filteredItems）に、実際に出ている担当者の一覧（重複なし）を作り、
+  // そこからチェックボックスで選んだ担当者だけに、一覧をさらに絞り込む
+  const resultStaffOptions = [...new Map(filteredItems.filter(it => it.userId).map(it => [it.userId, it.userName])).entries()]
+    .sort((a, b) => (a[1] || "").localeCompare(b[1] || "", "ja"));
+  const visibleItems = resultStaffFilter.size === 0
+    ? filteredItems
+    : filteredItems.filter(it => resultStaffFilter.has(it.userId));
   const clientOptions = [...new Map(allItems.map(it => [it.clientId, it.client])).entries()]
     .filter(([id]) => id)
     .sort((a, b) => (a[1] || "").localeCompare(b[1] || "", "ja"));
-  const staffOptions = [...new Map(allItems.filter(it => it.userId).map(it => [it.userId, it.userName])).entries()]
-    .sort((a, b) => (a[1] || "").localeCompare(b[1] || "", "ja"));
+  // 工程ごとの担当者の選択肢（その工程の案件に実際にアサインされている担当者のみ）
+  const staffOptionsByStage = {};
+  RATE_SETTING_STAGES.forEach(stage => {
+    staffOptionsByStage[stage.key] = [...new Map(
+      allItems.filter(it => it.userId && it.stageKey === stage.key).map(it => [it.userId, it.userName])
+    ).entries()].sort((a, b) => (a[1] || "").localeCompare(b[1] || "", "ja"));
+  });
 
   const updateUnitPay = (reelId, projectRateKey, value) => {
     if (!projectRateKey) return;
@@ -7323,7 +6157,7 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
       return next;
     });
   };
-  const allFilteredKeys = filteredItems.map(it => `${it.reelId}:${it.projectRateKey}`);
+  const allFilteredKeys = visibleItems.map(it => `${it.reelId}:${it.projectRateKey}`);
   const allFilteredSelected = allFilteredKeys.length > 0 && allFilteredKeys.every(k => selectedItems.has(k));
   const toggleSelectAllFiltered = () => {
     setSelectedItems(prev => {
@@ -7359,11 +6193,11 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
         <DollarSign size={20} />
         <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 20, fontWeight: 700 }}>報酬単価設定（統括管理者専用）</h2>
       </div>
-      <p className="text-xs mb-4" style={{ color: "#8B897F" }}>動画編集（①〜④・一括編集）と⑤最終チェックの単価を、案件ごとに個別で設定できます。未入力の場合は、下の「基本単価」がその案件の登録月に応じて自動的に適用されます。</p>
+      <p className="text-xs mb-4" style={{ color: "#8B897F" }}>動画編集（①②）と③チェックの単価を、案件ごとに個別で設定できます。未入力の場合は、下の「基本単価」がその案件の登録月に応じて自動的に適用されます。撮影・ディレクターの手入力実績の時給（既定値）もここで設定します。</p>
 
       <div className="rounded-2xl p-4 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
         <p className="text-xs font-semibold mb-2" style={{ color: "#8B897F" }}>絞り込み</p>
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap mb-2">
           <select value={monthFilter} onChange={e => setMonthFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 150 }}>
             <option value="">すべての月</option>
             {monthOptions.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
@@ -7372,10 +6206,36 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
             <option value="">クライアント（全て）</option>
             {clientOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
-          <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 150 }}>
-            <option value="">担当者（全て）</option>
-            {staffOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
+        </div>
+        <p className="text-[11px] font-semibold mb-1.5" style={{ color: "#8B897F" }}>
+          工程ごとの担当者（複数選択可・例：①カットは屋宜宣一郎、③チェックは菊池亮、のように工程ごとに別々の担当者で同時に絞り込めます）
+        </p>
+        <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-2">
+          {RATE_SETTING_STAGES.map(stage => {
+            const options = staffOptionsByStage[stage.key] || [];
+            const sel = stageStaffFilters[stage.key] || new Set();
+            return (
+              <div key={stage.key}>
+                <div className="flex items-center justify-between mb-0.5">
+                  <p className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>{stage.label}</p>
+                  {sel.size > 0 && (
+                    <button type="button" onClick={() => clearStageStaffFilter(stage.key)} className="text-[10px] font-semibold" style={{ color: "#854F0B" }}>
+                      クリア
+                    </button>
+                  )}
+                </div>
+                <div className="rounded-lg border p-1.5 flex flex-wrap items-center gap-x-3 gap-y-1" style={{ borderColor: "#DEDACD", background: "#FAF8F3", maxHeight: 84, overflowY: "auto" }}>
+                  {options.length === 0 && <span className="text-[11px] px-1" style={{ color: "#A9A79C" }}>担当者がいません</span>}
+                  {options.map(([id, name]) => (
+                    <label key={id} className="flex items-center gap-1 text-[11px] cursor-pointer shrink-0">
+                      <input type="checkbox" checked={sel.has(id)} onChange={() => toggleStageStaffFilter(stage.key, id)} />
+                      <span>{name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -7383,23 +6243,26 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
         <div className="rounded-2xl p-5 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
           <p className="text-xs font-semibold mb-1.5" style={{ color: "#8B897F" }}>{monthLabel(monthFilter)}の基本単価（1件完了ごとの定額・未入力の案件に適用される既定値）</p>
           <div className="grid sm:grid-cols-3 md:grid-cols-6 gap-2">
-            <Field label="一括編集単価（①②③④まとめて）">
-              <TextInput type="number" value={rate.soloRate} onChange={e => upsertRate({ soloRate: e.target.value })} placeholder="円" />
-            </Field>
-            <Field label="①カット単価（分業）">
+            <Field label="①カット単価">
               <TextInput type="number" value={rate.cutRate} onChange={e => upsertRate({ cutRate: e.target.value })} placeholder="円" />
             </Field>
-            <Field label="②テロップ単価（分業）">
-              <TextInput type="number" value={rate.telopRate} onChange={e => upsertRate({ telopRate: e.target.value })} placeholder="円" />
+            <Field label="②初稿単価">
+              <TextInput type="number" value={rate.draftRate} onChange={e => upsertRate({ draftRate: e.target.value })} placeholder="円" />
             </Field>
-            <Field label="③アニメーション・演出単価（分業）">
-              <TextInput type="number" value={rate.animationRate} onChange={e => upsertRate({ animationRate: e.target.value })} placeholder="円" />
-            </Field>
-            <Field label="④効果音・BGM単価（分業）">
-              <TextInput type="number" value={rate.sfxRate} onChange={e => upsertRate({ sfxRate: e.target.value })} placeholder="円" />
-            </Field>
-            <Field label="⑤最終チェック単価">
+            <Field label="③チェック単価">
               <TextInput type="number" value={rate.checkRate} onChange={e => upsertRate({ checkRate: e.target.value })} placeholder="円" />
+            </Field>
+          </div>
+          <p className="text-xs font-semibold mb-1.5 mt-4" style={{ color: "#8B897F" }}>{monthLabel(monthFilter)}の撮影・手入力実績の単価（既定値）</p>
+          <div className="grid sm:grid-cols-3 md:grid-cols-6 gap-2">
+            <Field label="撮影単価（時給）">
+              <TextInput type="number" value={rate.shootRate} onChange={e => upsertRate({ shootRate: e.target.value })} placeholder="円／時間" />
+            </Field>
+            <Field label="撮影単価（1件あたり・時間未入力の案件の既定値）">
+              <TextInput type="number" value={rate.shootProjectRate} onChange={e => upsertRate({ shootProjectRate: e.target.value })} placeholder="円／件" />
+            </Field>
+            <Field label="ディレクター手入力実績の時給（既定値）">
+              <TextInput type="number" value={rate.directorHourlyRate} onChange={e => upsertRate({ directorHourlyRate: e.target.value })} placeholder="円／時間" />
             </Field>
           </div>
         </div>
@@ -7420,23 +6283,42 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
       </div>
 
       <div className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
+        <div className="mb-2">
+          <div className="flex items-center justify-between mb-0.5">
+            <p className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>一覧の担当者でさらに絞り込む（複数選択可）</p>
+            {resultStaffFilter.size > 0 && (
+              <button type="button" onClick={() => setResultStaffFilter(new Set())} className="text-[10px] font-semibold" style={{ color: "#854F0B" }}>
+                クリア
+              </button>
+            )}
+          </div>
+          <div className="rounded-lg border p-1.5 flex flex-wrap items-center gap-x-3 gap-y-1" style={{ borderColor: "#DEDACD", background: "#FAF8F3", maxHeight: 84, overflowY: "auto" }}>
+            {resultStaffOptions.length === 0 && <span className="text-[11px] px-1" style={{ color: "#A9A79C" }}>担当者がいません</span>}
+            {resultStaffOptions.map(([id, name]) => (
+              <label key={id} className="flex items-center gap-1 text-[11px] cursor-pointer shrink-0">
+                <input type="checkbox" checked={resultStaffFilter.has(id)} onChange={() => toggleResultStaffFilter(id)} />
+                <span>{name}</span>
+              </label>
+            ))}
+          </div>
+        </div>
         <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
           <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer" style={{ color: "#8B897F" }}>
-            <input type="checkbox" checked={allFilteredSelected} onChange={toggleSelectAllFiltered} disabled={filteredItems.length === 0} />
-            絞り込んだ{filteredItems.length}件をすべて選択
+            <input type="checkbox" checked={allFilteredSelected} onChange={toggleSelectAllFiltered} disabled={visibleItems.length === 0} />
+            絞り込んだ{visibleItems.length}件をすべて選択
           </label>
         </div>
         <div className="rounded-xl p-2 space-y-1" style={{ background: "#FAF8F3", border: "1px solid #EFEDE4", maxHeight: 420, overflowY: "auto" }}>
-          {filteredItems.length === 0 && <p className="text-[11px] px-1 py-2" style={{ color: "#A9A79C" }}>条件に一致する案件はありません。</p>}
-          {filteredItems.map((it, i) => {
+          {visibleItems.length === 0 && <p className="text-[11px] px-1 py-2" style={{ color: "#A9A79C" }}>条件に一致する案件はありません。</p>}
+          {visibleItems.map((it, i) => {
             const itemKey = `${it.reelId}:${it.projectRateKey}`;
             return (
               <div key={itemKey + "_" + i} className="flex items-center gap-2 text-xs px-2 py-1.5 rounded-lg" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
                 <input type="checkbox" checked={selectedItems.has(itemKey)} onChange={() => toggleItem(itemKey)} />
                 <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: it.done ? "#E3F3EE" : "#F0EEE7", color: it.done ? "#0E8F6F" : "#8B897F", fontSize: 10 }}>{it.done ? "完了" : "未完了"}</span>
                 <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: "#F0EEE7", color: "#8B897F", fontSize: 10 }}>{monthLabel(it.yearMonth)}</span>
-                <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: "#F0EEE7", color: "#8B897F", fontSize: 10 }}>{it.userName}</span>
-                <span className="truncate flex-1">{it.client}／{it.theme}（{it.stageLabel}）</span>
+                <span className="shrink-0 px-1.5 py-0.5 rounded" style={{ background: "#F0EEE7", color: "#8B897F", fontSize: 10 }}>{it.stageLabel}：{it.userName}</span>
+                <span className="truncate flex-1">{it.client}／{it.theme}</span>
                 <span style={{ color: "#8B897F" }}>¥</span>
                 <TextInput type="number" value={it.unitPayRaw} onChange={e => updateUnitPay(it.reelId, it.projectRateKey, e.target.value)} placeholder={String(Math.round(it.amount))} style={{ width: 90 }} />
               </div>
@@ -7544,8 +6426,10 @@ function UsersPage({ users, setUsers, currentUser }) {
     setUsers(prev => prev.map(u => u.id === id ? { ...u, withdrawn: false } : u));
   };
 
-  const activeUsers = users.filter(u => !u.withdrawn);
-  const withdrawnUsers = users.filter(u => u.withdrawn);
+  // AI社員（①②の担当者選択にのみ使う仮想プロフィール）は実在スタッフではないため、メンバー管理の一覧には表示しない
+  const realUsers = users.filter(u => u.id !== AI_STAFF_ID);
+  const activeUsers = realUsers.filter(u => !u.withdrawn);
+  const withdrawnUsers = realUsers.filter(u => u.withdrawn);
 
   if (editing) return <StaffForm user={editing} onSave={save} onCancel={() => setEditing(null)} />;
 
@@ -7837,15 +6721,29 @@ function AppInner() {
 
   // 各テーブルの変更をSupabaseへ同期（一括upsert＋削除分の反映）
   const [syncError, setSyncError] = useState("");
+  // クライアントを新規作成した際など、関連する複数のテーブル（例：clients と finance）が同じタイミングで
+  // 保存される場合、それぞれ独立に（別々のタイミングで）Supabaseへ送信されるため、参照先（例：finance の
+  // client_id）がまだ保存し終わっていないタイミングで外部キー制約違反のエラーになることがある。
+  // この種の一時的なタイミングのズレは、少し待ってからもう一度送り直せば解消することがほとんどなので、
+  // 保存に失敗した場合は1回だけ自動的に再試行してから、それでも失敗した場合にのみエラー表示する。
+  const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
   const makeSync = (table, idField, idKey) => {
+    const attemptSync = async (rows, currentIdSet, prevIdSet) => {
+      if (rows.length) await bulkUpsert(table, rows, idField);
+      for (const id of prevIdSet) {
+        if (!currentIdSet.has(id)) await deleteRow(table, id, idField);
+      }
+    };
     return async (rows) => {
       if (!dataLoaded) return;
       const currentIdSet = new Set(rows.map(r => r[idKey]));
       const prevIdSet = prevIds.current[table] || new Set();
       try {
-        if (rows.length) await bulkUpsert(table, rows, idField);
-        for (const id of prevIdSet) {
-          if (!currentIdSet.has(id)) await deleteRow(table, id, idField);
+        try {
+          await attemptSync(rows, currentIdSet, prevIdSet);
+        } catch (firstErr) {
+          await sleep(1200);
+          await attemptSync(rows, currentIdSet, prevIdSet);
         }
         setSyncError("");
       } catch (e) {
@@ -7883,18 +6781,18 @@ function AppInner() {
   useEffect(() => { syncBoardPosts(boardPosts); }, [boardPosts]);
   useEffect(() => { syncCalendarEvents(calendarEvents); }, [calendarEvents]);
 
-  // ⑤最終チェック通知メール：①〜④が必要な工程をすべて完了し、まだ⑤最終チェックが提出されていない状態に
+  // ③チェック通知メール：①②が完了し、まだ③チェックが提出されていない状態に
   // 新しくなった動画を検知して、通知設定に登録されたメール宛先へ送信する（担当者・依頼内容の変更ではなく、
-  // 「⑤待ちに入った」という状態の変化そのものをトリガーにするため、reels全体の変化を監視する）
+  // 「③待ちに入った」という状態の変化そのものをトリガーにするため、reels全体の変化を監視する）
   const checkReadyIdsRef = useRef(new Set());
   const checkNotifyInitRef = useRef(false);
   useEffect(() => {
     if (!dataLoaded) return;
     const currentReady = new Set(
-      reels.filter(r => editRolesForReel(r).every(f => r[DONE_KEY_FOR_ROLE[f.key]]) && !r.checkSubmitted).map(r => r.id)
+      reels.filter(r => r.cutDone && r.draftDone && !r.checkSubmitted).map(r => r.id)
     );
     if (!checkNotifyInitRef.current) {
-      // 初回のデータ読み込み時点ですでに⑤待ちになっている動画は、通知の対象にしない（読み込むたびに送られてしまうのを防ぐため）
+      // 初回のデータ読み込み時点ですでに③待ちになっている動画は、通知の対象にしない（読み込むたびに送られてしまうのを防ぐため）
       checkReadyIdsRef.current = currentReady;
       checkNotifyInitRef.current = true;
       return;
@@ -7912,7 +6810,7 @@ function AppInner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ to: emails, clientName: client?.name || "", theme: r.theme || "", deadline: r.deadline || "" }),
-      }).catch(e => console.error("⑤最終チェック通知メールの送信に失敗しました", e));
+      }).catch(e => console.error("③チェック通知メールの送信に失敗しました", e));
     });
   }, [reels, dataLoaded, notificationSettings, clients]);
 
@@ -7951,6 +6849,7 @@ function AppInner() {
       { key: "dashboard", label: "ダッシュボード", icon: LayoutDashboard, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "clients", label: "クライアント", icon: Users, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
+      { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "tasks", label: "タスク管理", icon: CheckSquare, roles: ["admin", "editor", "shooter", "designer"] },
@@ -7999,6 +6898,7 @@ function AppInner() {
       case "dashboard": return <DashboardPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} currentUser={currentUser} finance={finance} boardPosts={boardPosts} setBoardPosts={setBoardPosts} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoTaskSection={goTaskSection} />;
       case "clients": return <ClientsPage clients={clients} setClients={setClients} finance={finance} setFinance={setFinance} reels={reels} users={users} currentUser={currentUser} onOpenClient={setOpenClientId} onDirtyChange={registerDirtyReel} />;
       case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} />;
+      case "clientcheckwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="clientcheck" />;
       case "postwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="post" />;
       case "research": return <ResearchPage clients={clients} reels={reels} setReels={setReels} />;
       case "tasks": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section={taskSection} />;
