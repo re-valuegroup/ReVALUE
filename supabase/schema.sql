@@ -69,10 +69,6 @@ create table if not exists clients (
   business text,
   appeal text,
   cast_info text,
-  latest_info text,
-  campaign_info text,
-  reading_notes text,
-  ng_expressions text,
   contract_status text default 'active',
   plan text,
   monthly_count int default 4,
@@ -509,11 +505,6 @@ create policy "notification_settings_admin_delete" on notification_settings for 
 -- alter table clients add column if not exists hashtag1 text;
 -- alter table clients add column if not exists hashtag2 text;
 -- alter table clients add column if not exists hashtag3 text;
--- v128（2026-11-07）クライアント情報に4つの欄を追加
--- alter table clients add column if not exists latest_info text;
--- alter table clients add column if not exists campaign_info text;
--- alter table clients add column if not exists reading_notes text;
--- alter table clients add column if not exists ng_expressions text;
 -- alter table reels add column if not exists cut_checker_id uuid references profiles(id) on delete set null;
 -- alter table reels add column if not exists telop_checker_id uuid references profiles(id) on delete set null;
 -- alter table reels add column if not exists animation_checker_id uuid references profiles(id) on delete set null;
@@ -755,3 +746,22 @@ create policy "notification_settings_admin_delete" on notification_settings for 
 --   動画編集（soloUnitPay等）と同じ考え方で、⑤最終チェックの報酬も案件ごとに個別の単価で上書きできるようにするためのカラムです。
 --   未入力の場合は、経理管理ページで設定した月ごとの⑤最終チェック単価（check_rate）がそのまま適用されます。 ============
 -- alter table reels add column if not exists check_unit_pay numeric;
+
+-- ============ 以下は「動画制作管理」の4工程リニューアル（①カット・②初稿・③チェック・④投稿）で使う新規カラムです。
+--   まだ追加していない場合は、SQL Editorで実行してください。
+--   ②初稿（旧②テロップ・③アニメーション・④効果音・BGMを統合し、キャプション作成もここに含む）の担当者・完了フラグ・
+--   案件別単価・コメント欄と、クライアントの完成確認（③チェック後）・投稿予約完了（④投稿待ちページ）のフラグを追加します。
+--   AI社員（固定ID '00000000-0000-4000-8000-0000000000a1'）を①②の担当者として選択できるようにするため、
+--   対応するprofilesの1行も下のINSERTで作成してください（既に作成済みの場合は何もしません）。 ============
+-- alter table reels add column if not exists draft_assignee_id uuid references profiles(id) on delete set null;
+-- alter table reels add column if not exists draft_done boolean default false;
+-- alter table reels add column if not exists draft_unit_pay numeric;
+-- alter table reels add column if not exists draft_comment text;
+-- alter table reels add column if not exists client_confirmed boolean default false;
+-- alter table reels add column if not exists client_confirmed_at timestamptz;
+-- alter table reels add column if not exists post_scheduled boolean default false;
+-- alter table reels add column if not exists post_scheduled_at timestamptz;
+-- alter table pay_rates add column if not exists draft_rate numeric;
+-- insert into profiles (id, name, roles)
+--   values ('00000000-0000-4000-8000-0000000000a1', 'AI社員', '{}')
+--   on conflict (id) do nothing;
