@@ -291,7 +291,7 @@ function HourlyLogEditor({ items, total, onAdd, onUpdate, onDelete, editable, da
                   <TextInput type="number" value={l.hourlyRate || ""} onChange={e => onUpdate(l.id, { hourlyRate: e.target.value })} placeholder="時給" style={{ width: 80 }} />
                   <TextInput value={l.note || ""} onChange={e => onUpdate(l.id, { note: e.target.value })} placeholder="メモ（任意）" style={{ flex: "1 1 200px", minWidth: 200 }} />
                   <span className="font-semibold shrink-0" style={{ color: "#8B897F" }}>¥{Math.round(l.amount).toLocaleString()}</span>
-                  <button type="button" onClick={() => onDelete(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></button>
+                  <ConfirmButton onConfirm={() => onDelete(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></ConfirmButton>
                 </>
               ) : (
                 <>
@@ -333,7 +333,7 @@ function ManualProjectLogEditor({ items, total, onAdd, onUpdate, onDelete, edita
                   <TextInput type="number" value={l.unitPay || ""} onChange={e => onUpdate(l.id, { unitPay: e.target.value })} placeholder="単価" style={{ width: 100 }} />
                   <TextInput value={l.note || ""} onChange={e => onUpdate(l.id, { note: e.target.value })} placeholder="メモ（任意）" style={{ flex: "1 1 200px", minWidth: 200 }} />
                   <span className="font-semibold shrink-0" style={{ color: "#8B897F" }}>¥{Math.round(l.amount).toLocaleString()}</span>
-                  <button type="button" onClick={() => onDelete(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></button>
+                  <ConfirmButton onConfirm={() => onDelete(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></ConfirmButton>
                 </>
               ) : (
                 <>
@@ -883,6 +883,38 @@ function TextArea(props) {
   return <textarea {...props} className={inputCls + " " + (props.className || "")} style={{ ...inputStyle, ...(props.style || {}) }} />;
 }
 
+// 押し間違い防止：削除・保存・ステータス変更・完了処理など「押し間違えると困る」重要な操作ボタン全般で使う共通コンポーネント。
+// 1回目のクリックでは確定せず「もう一度押して確定」の表示に切り替わり、一定時間内に再度押すと実際の処理（onConfirm）が実行される。
+// 画面遷移・タブ切り替え・絞り込み・開閉トグルなど、普段よく使うだけの操作には使わない。
+function ConfirmButton({ onConfirm, confirmLabel = "もう一度押して確定", confirmBackground = "#A32D2D", confirmColor = "#fff", confirmMs = 3000, disabled, className, style, children, ...rest }) {
+  const [pending, setPending] = useState(false);
+  const timerRef = useRef(null);
+  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  const handleClick = () => {
+    if (disabled) return;
+    if (pending) {
+      clearTimeout(timerRef.current);
+      setPending(false);
+      onConfirm();
+    } else {
+      setPending(true);
+      timerRef.current = setTimeout(() => setPending(false), confirmMs);
+    }
+  };
+  return (
+    <button
+      type="button"
+      onClick={handleClick}
+      disabled={disabled}
+      className={className}
+      style={pending ? { ...style, background: confirmBackground, color: confirmColor, borderColor: confirmBackground } : style}
+      {...rest}
+    >
+      {pending ? confirmLabel : children}
+    </button>
+  );
+}
+
 function PasswordField({ value, onChange, placeholder, ...rest }) {
   const [show, setShow] = useState(false);
   return (
@@ -1197,7 +1229,7 @@ function ClientForm({ client, finance, isAdmin, onSave, onCancel, onDirtyChange 
 
       <div className="flex justify-end gap-2 mt-4">
         <button onClick={requestCancel} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
-        <button onClick={() => onSave(c, f)} disabled={!c.companyName.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>保存する</button>
+        <ConfirmButton onConfirm={() => onSave(c, f)} disabled={!c.companyName.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>保存する</ConfirmButton>
       </div>
     </div>
   );
@@ -1256,11 +1288,12 @@ function ClientsPage({ clients, setClients, finance, setFinance, reels, users, c
       )}
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-3">
         {filteredClients.map(c => {
+          const isCancelled = (c.contractStatus || "active") === "cancelled";
           return (
-          <div key={c.id} className="rounded-2xl p-4 border cursor-pointer hover:shadow-sm transition" style={{ borderColor: "#DEDACD", background: "#fff" }} onClick={() => onOpenClient(c.id)}>
+          <div key={c.id} className="rounded-2xl p-4 border cursor-pointer hover:shadow-sm transition" style={{ borderColor: "#DEDACD", background: isCancelled ? "#F4F2EA" : "#fff", opacity: isCancelled ? 0.6 : 1 }} onClick={() => onOpenClient(c.id)}>
             <div className="flex items-start justify-between">
               <div>
-                <p className="font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif" }}>{c.companyName}</p>
+                <p className="font-bold" style={{ fontFamily: "'Space Grotesk', sans-serif", color: isCancelled ? "#8B897F" : undefined }}>{c.companyName}</p>
                 <p className="text-xs mt-0.5" style={{ color: "#8B897F" }}>{c.ceoName}</p>
               </div>
               {canEdit && (
@@ -1923,7 +1956,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
           {dirty && canEdit && (
             <div className="rounded-xl p-2.5 mb-2 flex items-center justify-between gap-2" style={{ background: "#FBE4F1", border: "1px solid #D6248A" }}>
               <span className="text-xs font-semibold" style={{ color: "#96185E" }}>未保存の変更があります</span>
-              <button onClick={saveDraft} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white" style={{ background: "#16171B" }}>保存する</button>
+              <ConfirmButton onConfirm={saveDraft} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white" style={{ background: "#16171B" }}>保存する</ConfirmButton>
             </div>
           )}
 
@@ -2287,7 +2320,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                                 <span className="text-[11px]" style={{ color: "#8B897F" }}>{timeAgo(h.createdAt)}</span>
                                 <div className="flex items-center gap-2">
                                   {canEdit && <button onClick={() => applyHistoryCaption(h.text)} className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>この内容を使う</button>}
-                                  {canEdit && <button onClick={() => deleteHistoryCaption(h.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</button>}
+                                  {canEdit && <ConfirmButton onConfirm={() => deleteHistoryCaption(h.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</ConfirmButton>}
                                 </div>
                               </div>
                               <p className="text-xs whitespace-pre-wrap" style={{ lineHeight: 1.6, color: "#5F5E5A" }}>{h.text}</p>
@@ -2479,9 +2512,9 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
               {dirty ? "未保存の変更があります。下の「保存する」を押してください。" : justSaved ? "保存しました" : "変更するとここに保存ボタンが有効になります"}
             </span>
             {canEdit && (
-              <button onClick={saveDraft} disabled={!dirty} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>
+              <ConfirmButton onConfirm={saveDraft} disabled={!dirty} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>
                 保存する
-              </button>
+              </ConfirmButton>
             )}
           </div>
           <button onClick={requestClose} className="w-full text-sm font-semibold px-4 py-2 rounded-lg text-white mt-2 flex items-center justify-center gap-1.5" style={{ background: "#5F5E5A" }}>
@@ -2813,7 +2846,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
 
         <div className="flex justify-end gap-2 mt-2 pt-2 shrink-0" style={{ borderTop: "1px solid #EFEDE4" }}>
           <button onClick={onClose} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
-          <button onClick={submit} disabled={!client || !form.theme.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>登録する</button>
+          <ConfirmButton onConfirm={submit} disabled={!client || !form.theme.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>登録する</ConfirmButton>
         </div>
       </div>
     </div>
@@ -3234,7 +3267,7 @@ function CalendarWidget({ events, setEvents, users, reels, setReels, clients, on
           <Field label="メモ（任意）">
             <TextInput value={form.note} onChange={e => setForm(f => ({ ...f, note: e.target.value }))} placeholder="クライアント名など" />
           </Field>
-          <button onClick={addEvent} disabled={!(form.staffIds || []).length || !form.startDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>登録する</button>
+          <ConfirmButton onConfirm={addEvent} disabled={!(form.staffIds || []).length || !form.startDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>登録する</ConfirmButton>
           </div>
         </div>
       )}
@@ -3347,7 +3380,7 @@ function CalendarWidget({ events, setEvents, users, reels, setReels, clients, on
                     <TextInput value={editForm.note} onChange={e => setEditForm(f => ({ ...f, note: e.target.value }))} placeholder="メモ" style={{ fontSize: 11 }} />
                     <div className="flex items-center gap-2 justify-end">
                       <button onClick={cancelEditEvent} className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
-                      <button onClick={saveEditEvent} className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white" style={{ background: "#D6248A" }}>保存する</button>
+                      <ConfirmButton onConfirm={saveEditEvent} className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white" style={{ background: "#D6248A" }}>保存する</ConfirmButton>
                     </div>
                   </div>
                 );
@@ -3483,6 +3516,8 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
   const overdue = reels.filter(r => r.completedStages < 5 && r.yearMonth < ym);
   const editors = users.filter(u => (u.roles || []).includes("editor"));
   const directors = users.filter(u => (u.roles || []).includes("director"));
+  // ①カット・②初稿の担当者候補（登録メンバー + AI社員）
+  const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
 
   // 「編集中」「修正依頼」「修正チェック」共通の絞り込み（スタッフ・クライアント）
   const [dashStaffFilter, setDashStaffFilter] = useState("");
@@ -3795,7 +3830,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                     {canManage && !isEditing && (
                       <>
                         <button onClick={() => startEditBoard(p)} className="text-[11px]" style={{ color: "#5F5E5A" }}>編集</button>
-                        <button onClick={() => deleteBoard(p.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</button>
+                        <ConfirmButton onConfirm={() => deleteBoard(p.id)} className="text-[11px]" style={{ color: "#A32D2D" }}>削除</ConfirmButton>
                       </>
                     )}
                   </div>
@@ -3805,7 +3840,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                     <TextInput value={editBoardTheme} onChange={e => setEditBoardTheme(e.target.value)} placeholder="テーマ（例：連絡・相談・お知らせ）" />
                     <TextArea rows={2} value={editBoardText} onChange={e => setEditBoardText(e.target.value)} />
                     <div className="flex items-center gap-2">
-                      <button onClick={() => saveEditBoard(p.id)} disabled={!editBoardText.trim()} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</button>
+                      <ConfirmButton onConfirm={() => saveEditBoard(p.id)} disabled={!editBoardText.trim()} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</ConfirmButton>
                       <button onClick={cancelEditBoard} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }}>キャンセル</button>
                     </div>
                   </div>
@@ -3922,7 +3957,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                       <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                         <select value={choice.editorId} onChange={e => setRolePickup(section.roleKey, r.id, { editorId: e.target.value })} className={inputCls} style={{ ...inputStyle, width: 140, fontSize: 11, padding: "5px 8px" }}>
                           <option value="">動画編集者を選択</option>
-                          {editors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                          {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                         </select>
                         <TextInput type="date" value={choice.startDate} onChange={e => setRolePickup(section.roleKey, r.id, { startDate: e.target.value })} title="開始日（カレンダーに反映されます）" style={{ width: 120, fontSize: 11, padding: "5px 8px" }} />
                         <span className="text-xs shrink-0" style={{ color: "#8B897F" }}>〜</span>
@@ -3988,7 +4023,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                         <option value="">チェック担当者を選択</option>
                         {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                       </select>
-                      <button onClick={applyBulkChecker} disabled={!bulkChecker || selectedForBulk.length === 0} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>選択した{selectedForBulk.length}件に一括指定</button>
+                      <ConfirmButton onConfirm={applyBulkChecker} disabled={!bulkChecker || selectedForBulk.length === 0} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>選択した{selectedForBulk.length}件に一括指定</ConfirmButton>
                     </div>
                   )}
                 </>
@@ -4545,24 +4580,22 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
             const c = clients.find(x => x.id === r.clientId);
             const pending = isPendingConfirm(r.id, "clientConfirm");
             return (
-              <div key={r.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3" }}>
-                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
-                  <p className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
+              <div key={r.id} className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#FAF8F3" }}>
+                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left flex items-center gap-1.5 min-w-0 flex-1">
+                  <span className="font-semibold text-xs truncate">{c?.companyName} ・ {r.theme || "テーマ未設定"}</span>
                   {r.finalVideoUrl && (
-                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
-                      <Link2 size={11} /> 完成動画を見る
+                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
+                      <Link2 size={10} /> 完成動画
                     </a>
                   )}
                 </button>
-                <div className="flex justify-end mt-1.5">
-                  <button
-                    onClick={() => handleDoubleTap(r.id, "clientConfirm", () => confirmClientCheck(r))}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1"
-                    style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
-                  >
-                    <CircleCheck size={12} /> {pending ? "もう一度押して確定" : "確認完了"}
-                  </button>
-                </div>
+                <button
+                  onClick={() => handleDoubleTap(r.id, "clientConfirm", () => confirmClientCheck(r))}
+                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 shrink-0"
+                  style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
+                >
+                  <CircleCheck size={11} /> {pending ? "もう一度押して確定" : "確認完了"}
+                </button>
               </div>
             );
           })}
@@ -4578,62 +4611,56 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
             const pendingScheduled = isPendingConfirm(r.id, "postScheduled");
             const pendingPosted = isPendingConfirm(r.id, "posted");
             return (
-              <div key={r.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3" }}>
-                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
-                  <p className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
-                  <p className="mt-0.5" style={{ color: "#A9A79C", fontSize: 10 }}>{roleSummary(r)}</p>
+              <div key={r.id} className="rounded-lg px-2.5 py-1.5" style={{ background: "#FAF8F3" }}>
+                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left flex items-center gap-1.5 flex-wrap">
+                  <span className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</span>
+                  <span style={{ color: "#A9A79C", fontSize: 10 }}>{roleSummary(r)}</span>
                 </button>
-                <div className="flex items-center gap-2 flex-wrap mt-1.5">
-                  <span className="text-xs font-semibold shrink-0" style={{ color: "#5F5E5A" }}>④投稿担当</span>
-                  <select value={r.postAssigneeId || ""} onChange={e => updateReelField({ postAssigneeId: e.target.value })} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120, fontSize: 11, padding: "5px 8px" }}>
-                    <option value="">未割り当て</option>
+                <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                  <select value={r.postAssigneeId || ""} onChange={e => updateReelField({ postAssigneeId: e.target.value })} className={inputCls} style={{ ...inputStyle, width: 110, fontSize: 10, padding: "3px 6px" }}>
+                    <option value="">投稿担当未割当</option>
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
                   {r.finalVideoUrl && (
-                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" className="text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
-                      <Link2 size={12} /> 完成動画を見る
+                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" className="text-[10px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-0.5" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
+                      <Link2 size={10} /> 完成動画
                     </a>
                   )}
-                  <button onClick={() => copyCaption(r)} className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1" style={{ background: copiedId === r.id ? "#0E90B8" : "#16171B" }}>
-                    {copiedId === r.id ? <CircleCheck size={12} /> : <Copy size={12} />} {copiedId === r.id ? "コピーしました" : "キャプションをコピー"}
+                  <button onClick={() => copyCaption(r)} className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white flex items-center gap-0.5" style={{ background: copiedId === r.id ? "#0E90B8" : "#16171B" }}>
+                    {copiedId === r.id ? <CircleCheck size={10} /> : <Copy size={10} />} {copiedId === r.id ? "コピーしました" : "キャプションをコピー"}
                   </button>
                   <button
                     onClick={() => handleDoubleTap(r.id, "postScheduled", () => updateReelField({ postScheduled: true, postScheduledAt: new Date().toISOString() }))}
                     disabled={!r.postAssigneeId}
                     title={!r.postAssigneeId ? "④投稿担当を選択してください" : ""}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 disabled:opacity-40"
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white flex items-center gap-0.5 disabled:opacity-40"
                     style={{ background: r.postScheduled ? "#6B3FA0" : pendingScheduled ? "#A32D2D" : "#F6934B" }}
                   >
-                    <CircleCheck size={12} /> {r.postScheduled ? "投稿予約済み" : pendingScheduled ? "もう一度押して確定" : "投稿予約完了"}
+                    <CircleCheck size={10} /> {r.postScheduled ? "投稿予約済み" : pendingScheduled ? "もう一度押して確定" : "投稿予約完了"}
                   </button>
                   <button
                     onClick={() => handleDoubleTap(r.id, "posted", () => updateReelField({ postedDate: r.postedDate || new Date().toISOString().slice(0, 10), completedStages: 5 }))}
                     disabled={!r.postAssigneeId}
                     title={!r.postAssigneeId ? "④投稿担当を選択してから投稿完了にできます" : ""}
-                    className="text-xs font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 disabled:opacity-40"
+                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded text-white flex items-center gap-0.5 disabled:opacity-40"
                     style={{ background: pendingPosted ? "#A32D2D" : "#0E90B8" }}
                   >
-                    <CircleCheck size={12} /> {pendingPosted ? "もう一度押して確定" : "投稿済み"}
+                    <CircleCheck size={10} /> {pendingPosted ? "もう一度押して確定" : "投稿済み"}
+                  </button>
+                  <button type="button" onClick={() => togglePostUrlExpanded(r.id)} className="flex items-center gap-0.5 text-[10px] font-semibold px-1 py-0.5 rounded" style={{ color: "#5F5E5A" }}>
+                    <Link2 size={10} /> 投稿URL <ChevronRight size={11} color="#5F5E5A" style={{ transform: expandedPostUrlIds.has(r.id) ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
                   </button>
                 </div>
-                <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #DEDACD" }}>
-                  <button type="button" onClick={() => togglePostUrlExpanded(r.id)} className="w-full flex items-center justify-between">
-                    <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#5F5E5A" }}><Link2 size={12} /> 投稿日・各SNS投稿URL</span>
-                    <ChevronRight size={13} color="#5F5E5A" style={{ transform: expandedPostUrlIds.has(r.id) ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
-                  </button>
-                  {expandedPostUrlIds.has(r.id) && (
-                    <div className="mt-1.5 space-y-1">
-                      <Field label="投稿日">
-                        <TextInput type="date" value={r.postedDate || ""} onChange={e => updateReelField({ postedDate: e.target.value })} />
-                      </Field>
-                      <Field label="Instagram投稿URL"><TextInput value={r.instagramUrl || ""} onChange={e => updateReelField({ instagramUrl: e.target.value })} placeholder="https://instagram.com/..." /></Field>
-                      <Field label="TikTok投稿URL"><TextInput value={r.tiktokUrl || ""} onChange={e => updateReelField({ tiktokUrl: e.target.value })} placeholder="https://tiktok.com/..." /></Field>
-                      <Field label="YouTube投稿URL"><TextInput value={r.youtubeUrl || ""} onChange={e => updateReelField({ youtubeUrl: e.target.value })} placeholder="https://youtube.com/..." /></Field>
-                    </div>
-                  )}
-                </div>
+                {expandedPostUrlIds.has(r.id) && (
+                  <div className="mt-1 pt-1 space-y-1" style={{ borderTop: "1px dashed #DEDACD" }}>
+                    <Field label="投稿日">
+                      <TextInput type="date" value={r.postedDate || ""} onChange={e => updateReelField({ postedDate: e.target.value })} />
+                    </Field>
+                    <Field label="Instagram投稿URL"><TextInput value={r.instagramUrl || ""} onChange={e => updateReelField({ instagramUrl: e.target.value })} placeholder="https://instagram.com/..." /></Field>
+                    <Field label="TikTok投稿URL"><TextInput value={r.tiktokUrl || ""} onChange={e => updateReelField({ tiktokUrl: e.target.value })} placeholder="https://tiktok.com/..." /></Field>
+                    <Field label="YouTube投稿URL"><TextInput value={r.youtubeUrl || ""} onChange={e => updateReelField({ youtubeUrl: e.target.value })} placeholder="https://youtube.com/..." /></Field>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -5127,7 +5154,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
                   <TextInput type="number" value={l.hourlyRate || ""} onChange={e => updateMyShootLog(l.id, { hourlyRate: e.target.value })} placeholder="時給" style={{ width: 80 }} />
                   <TextInput value={l.note || ""} onChange={e => updateMyShootLog(l.id, { note: e.target.value })} placeholder="メモ（任意）" style={{ flex: "1 1 220px", minWidth: 220 }} />
                   <span className="font-semibold shrink-0" style={{ color: "#8B897F" }}>¥{Math.round(l.amount).toLocaleString()}</span>
-                  <button type="button" onClick={() => deleteMyShootLog(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></button>
+                  <ConfirmButton onConfirm={() => deleteMyShootLog(l.id)} className="ml-auto shrink-0" style={{ color: "#D6248A" }}><Trash2 size={13} /></ConfirmButton>
                 </div>
               ))}
             </div>
@@ -6277,7 +6304,7 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
           <span className="text-[11px] font-semibold" style={{ color: "#8B897F" }}>{selectedItems.size}件選択中</span>
           <span style={{ color: "#8B897F" }}>¥</span>
           <TextInput type="number" value={bulkPrice} onChange={e => setBulkPrice(e.target.value)} placeholder="単価" style={{ width: 100 }} />
-          <button type="button" disabled={selectedItems.size === 0 || bulkPrice === ""} onClick={applyBulkPrice} className="text-xs font-semibold px-3 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD" }}>選択した案件にまとめて設定</button>
+          <ConfirmButton disabled={selectedItems.size === 0 || bulkPrice === ""} onConfirm={applyBulkPrice} className="text-xs font-semibold px-3 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD" }}>選択した案件にまとめて設定</ConfirmButton>
           {selectedItems.size > 0 && <button type="button" onClick={() => setSelectedItems(new Set())} className="text-xs px-2 py-1.5" style={{ color: "#8B897F" }}>選択解除</button>}
         </div>
       </div>
@@ -6392,7 +6419,7 @@ function StaffForm({ user, onSave, onCancel }) {
 
       <div className="flex justify-end gap-2 mt-4">
         <button onClick={onCancel} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
-        <button onClick={() => onSave(u)} disabled={!u.name.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</button>
+        <ConfirmButton onConfirm={() => onSave(u)} disabled={!u.name.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>保存する</ConfirmButton>
       </div>
     </div>
   );
@@ -6521,8 +6548,8 @@ function UsersPage({ users, setUsers, currentUser }) {
                   {u.withdrawnAt && <span className="text-[11px]" style={{ color: "#A9A79C" }}>辞退日：{u.withdrawnAt.slice(0, 10)}</span>}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button onClick={() => reinstate(u.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }}>復帰させる</button>
-                  <button onClick={() => remove(u.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg" style={{ color: "#A32D2D" }}>完全に削除</button>
+                  <ConfirmButton onConfirm={() => reinstate(u.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }} confirmBackground="#854F0B" confirmLabel="もう一度押して復帰">復帰させる</ConfirmButton>
+                  <ConfirmButton onConfirm={() => remove(u.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg" style={{ color: "#A32D2D" }}>完全に削除</ConfirmButton>
                 </div>
               </div>
             ))}
