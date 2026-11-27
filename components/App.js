@@ -1263,7 +1263,17 @@ function ClientsPage({ clients, setClients, finance, setFinance, reels, users, c
 
   if (editing) return <ClientForm client={editing} finance={finance.find(x => x.clientId === editing.id)} isAdmin={isAdmin} onSave={save} onCancel={() => setEditing(null)} onDirtyChange={onDirtyChange} />;
 
-  const filteredClients = clients.filter(c => !statusFilter || (c.contractStatus || "active") === statusFilter);
+  // 解約中のクライアントは一覧の下の方にまとめて表示する（契約中・停止中が優先表示される）
+  const filteredClients = clients
+    .filter(c => !statusFilter || (c.contractStatus || "active") === statusFilter)
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => {
+      const aCancelled = (a.c.contractStatus || "active") === "cancelled" ? 1 : 0;
+      const bCancelled = (b.c.contractStatus || "active") === "cancelled" ? 1 : 0;
+      if (aCancelled !== bCancelled) return aCancelled - bCancelled;
+      return a.i - b.i;
+    })
+    .map(({ c }) => c);
 
   return (
     <div>
@@ -2847,6 +2857,156 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
         <div className="flex justify-end gap-2 mt-2 pt-2 shrink-0" style={{ borderTop: "1px solid #EFEDE4" }}>
           <button onClick={onClose} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
           <ConfirmButton onConfirm={submit} disabled={!client || !form.theme.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>登録する</ConfirmButton>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// クライアント1社につき、まとめて撮影した複数本（最大12本）の動画を一度に登録するためのページ。
+// 通常の新規登録モーダル（NewReelModal）は1本ずつの登録用だが、こちらは「クライアント毎に12本まとめて撮影する」
+// という実際の運用に合わせて、クライアントを1つ選んだ上で複数本のテーマ・編集指示などを一覧でまとめて入力できるようにする。
+const MAX_BULK_REELS = 12;
+function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail }) {
+  const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
+  const [clientId, setClientId] = useState("");
+  const client = clients.find(c => c.id === clientId);
+  const shooters = users.filter(u => (u.roles || []).includes("shooter"));
+  const [registeredDate, setRegisteredDate] = useState(new Date().toISOString().slice(0, 10));
+  const [commonShooterId, setCommonShooterId] = useState("");
+  const [commonDeadline, setCommonDeadline] = useState("");
+  const [commonInstructions, setCommonInstructions] = useState("");
+
+  const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false });
+  const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
+  const [lastRegisteredCount, setLastRegisteredCount] = useState(0);
+
+  const updateRow = (key, patch) => { setLastRegisteredCount(0); setRows(prev => prev.map(r => r.key === key ? { ...r, ...patch } : r)); };
+  const addRow = () => setRows(prev => prev.length >= MAX_BULK_REELS ? prev : [...prev, makeEmptyRow()]);
+  const removeRow = (key) => setRows(prev => prev.length <= 1 ? prev : prev.filter(r => r.key !== key));
+  const resetAll = () => {
+    setRows(Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
+    setCommonShooterId(""); setCommonDeadline(""); setCommonInstructions("");
+  };
+
+  // 共通のチェック提出期限・編集指示を、まだ個別入力されていない行だけに反映する
+  const applyCommonToEmptyRows = () => {
+    setRows(prev => prev.map(r => ({
+      ...r,
+      deadline: r.deadline || commonDeadline,
+      editInstructions: r.editInstructions || commonInstructions,
+    })));
+  };
+
+  const validRows = rows.filter(r => r.theme.trim());
+
+  const submit = () => {
+    if (!client || validRows.length === 0) return;
+    const ym = (registeredDate || new Date().toISOString().slice(0, 10)).slice(0, 7);
+    const now = new Date();
+    const baseTime = registeredDate ? new Date(`${registeredDate}T${now.toTimeString().slice(0, 8)}`) : now;
+    const newReels = validRows.map((r, i) => {
+      // createdAtを1件ごとに1秒ずつずらし、登録した順番がそのまま一覧の並び順になるようにする
+      const createdAt = new Date(baseTime.getTime() + i * 1000).toISOString();
+      const editInstructions = r.editInstructions || commonInstructions;
+      return {
+        ...emptyReel(client.id, ym),
+        theme: r.theme.trim(),
+        editInstructions,
+        referenceVideoUrl: r.referenceVideoUrl,
+        deadline: r.deadline || commonDeadline,
+        postPlanDate: r.postPlanDate,
+        rush: r.rush,
+        assignedStaffId: commonShooterId,
+        createdAt,
+        // 編集指示まで入力済みの動画は「編集指示完了」の状態で、未入力の動画は「撮影完了」の状態で登録する
+        completedStages: editInstructions.trim() ? 2 : 1,
+      };
+    });
+    setReels(prev => [...prev, ...newReels]);
+    setLastRegisteredCount(newReels.length);
+    resetAll();
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+        <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 20, fontWeight: 700 }}>一括新規動画登録</h2>
+      </div>
+      <p className="text-xs mb-4" style={{ color: "#8B897F" }}>クライアントを1社選んで、まとめて撮影した複数本の動画を最大{MAX_BULK_REELS}本まで一度に登録できます。テーマが入力されている行だけが登録されます。</p>
+
+      {lastRegisteredCount > 0 && (
+        <div className="rounded-xl p-3 mb-4 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#D6F0EA" }}>
+          <span className="text-sm font-bold flex items-center gap-1.5" style={{ color: "#0E6B57" }}><CircleCheck size={15} /> {lastRegisteredCount}本の動画を登録しました</span>
+          {onGoReels && client && <button onClick={() => onGoReels(client.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white" style={{ background: "#0E6B57" }}>動画制作管理で確認する</button>}
+        </div>
+      )}
+
+      <div className="rounded-2xl p-4 mb-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
+        <div className="grid sm:grid-cols-2 gap-3">
+          <Field label="クライアント（必須）">
+            <select value={clientId} onChange={e => setClientId(e.target.value)} className={inputCls} style={inputStyle}>
+              <option value="">クライアントを選択してください</option>
+              {pickableClients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
+            </select>
+          </Field>
+          <Field label="登録日">
+            <TextInput type="date" value={registeredDate} onChange={e => setRegisteredDate(e.target.value)} />
+          </Field>
+        </div>
+
+        <p className="text-xs font-bold mt-2 mb-2" style={{ color: "#5F5E5A" }}>共通設定（複数行にまとめて反映できます）</p>
+        <div className="grid sm:grid-cols-3 gap-3">
+          <Field label="担当撮影者（任意・全行共通）">
+            <select value={commonShooterId} onChange={e => setCommonShooterId(e.target.value)} className={inputCls} style={inputStyle}>
+              <option value="">未割り当て</option>
+              {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+            </select>
+          </Field>
+          <Field label="チェック提出期限（任意・未入力行に反映）">
+            <TextInput type="date" value={commonDeadline} onChange={e => setCommonDeadline(e.target.value)} />
+          </Field>
+          <Field label="編集指示テンプレート（任意・未入力行に反映）">
+            <TextArea rows={1} value={commonInstructions} onChange={e => setCommonInstructions(e.target.value)} placeholder="全動画共通のテロップの雰囲気など" />
+          </Field>
+        </div>
+        <div className="flex justify-end mt-1">
+          <button type="button" onClick={applyCommonToEmptyRows} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }}>未入力の行に共通設定を反映</button>
+        </div>
+      </div>
+
+      <div className="space-y-2 mb-4">
+        {rows.map((r, i) => (
+          <div key={r.key} className="rounded-xl p-3" style={{ background: "#fff", border: r.theme.trim() ? "1px solid #D6248A" : "1px solid #EFEDE4" }}>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="text-xs font-bold shrink-0 rounded-full flex items-center justify-center" style={{ width: 20, height: 20, background: "#F4F2EA", color: "#5F5E5A" }}>{i + 1}</span>
+              <TextInput value={r.theme} onChange={e => updateRow(r.key, { theme: e.target.value })} placeholder={`${i + 1}本目のテーマ`} className="flex-1" />
+              {rows.length > 1 && (
+                <button type="button" onClick={() => removeRow(r.key)} title="この行を削除" className="shrink-0 p-1.5 rounded-lg hover:bg-black/5"><X size={14} color="#8B897F" /></button>
+              )}
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <TextArea rows={1} value={r.editInstructions} onChange={e => updateRow(r.key, { editInstructions: e.target.value })} placeholder="編集指示（任意・空欄は共通テンプレートを使用）" />
+              <TextInput value={r.referenceVideoUrl} onChange={e => updateRow(r.key, { referenceVideoUrl: e.target.value })} placeholder="参考動画URL（任意）" />
+              <TextInput type="date" value={r.deadline} onChange={e => updateRow(r.key, { deadline: e.target.value })} title="チェック提出期限（任意・空欄は共通設定を使用）" />
+              <TextInput type="date" value={r.postPlanDate} onChange={e => updateRow(r.key, { postPlanDate: e.target.value })} title="投稿予定日（任意）" />
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold mt-1.5" style={{ color: r.rush ? "#A32D2D" : "#A9A79C" }}>
+              <input type="checkbox" checked={r.rush} onChange={e => updateRow(r.key, { rush: e.target.checked })} /> 🔥 即納案件
+            </label>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <button type="button" onClick={addRow} disabled={rows.length >= MAX_BULK_REELS} className="text-sm font-semibold px-3 py-2 rounded-lg border disabled:opacity-40 flex items-center gap-1" style={{ borderColor: "#DEDACD" }}>
+          <Plus size={14} /> 行を追加（最大{MAX_BULK_REELS}本・現在{rows.length}行）
+        </button>
+        <div className="flex items-center gap-2">
+          <span className="text-xs" style={{ color: "#8B897F" }}>テーマ入力済み：{validRows.length}本</span>
+          <ConfirmButton onConfirm={submit} disabled={!client || validRows.length === 0} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>
+            {validRows.length}本をまとめて登録する
+          </ConfirmButton>
         </div>
       </div>
     </div>
@@ -6876,6 +7036,7 @@ function AppInner() {
       { key: "dashboard", label: "ダッシュボード", icon: LayoutDashboard, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "clients", label: "クライアント", icon: Users, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
+      { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
@@ -6925,6 +7086,7 @@ function AppInner() {
       case "dashboard": return <DashboardPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} currentUser={currentUser} finance={finance} boardPosts={boardPosts} setBoardPosts={setBoardPosts} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoTaskSection={goTaskSection} />;
       case "clients": return <ClientsPage clients={clients} setClients={setClients} finance={finance} setFinance={setFinance} reels={reels} users={users} currentUser={currentUser} onOpenClient={setOpenClientId} onDirtyChange={registerDirtyReel} />;
       case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} />;
+      case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} />;
       case "clientcheckwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="clientcheck" />;
       case "postwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="post" />;
       case "research": return <ResearchPage clients={clients} reels={reels} setReels={setReels} />;
