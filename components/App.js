@@ -560,6 +560,16 @@ function monthLabel(ym) {
   return `${y}年${parseInt(m)}月`;
 }
 
+// DateオブジェクトをYYYY-MM-DD形式に変換する（ローカルの暦日のまま）。
+// toISOString()はUTCに変換してしまうため、日本時間など UTC+の環境では日付が1日ズレることがある。
+// 「カレンダー上のこの日」を文字列化したい場合は、必ずこちらを使う。
+function toLocalDateStr(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 async function callApi(path, payload) {
   const res = await fetch(path, {
     method: "POST",
@@ -1854,24 +1864,26 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
 
   return (
     <div ref={cardRef} className="rounded-2xl border overflow-hidden" style={{ borderColor: "#DEDACD", background: "#fff" }}>
-      <div className="p-4 cursor-pointer" onClick={requestToggleExpanded}>
-        <div className="flex items-start justify-between gap-3">
+      <div className="p-2 cursor-pointer" onClick={requestToggleExpanded}>
+        <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            {showClient && <p className="text-[11px] font-semibold truncate" style={{ color: "#D6248A" }}>{client?.companyName || "クライアント不明"} ・ {monthLabel(reel.yearMonth)}</p>}
-            <p className="font-bold break-words">{number ? `No.${number} ・ ` : ""}{reel.rush && "🔥 "}{reel.theme || "（テーマ未設定）"}</p>
-            <p className="text-xs mt-0.5 truncate" style={{ color: "#8B897F" }}>{reel.editInstructions || "編集指示未入力"}</p>
-            <div className="flex items-center gap-1.5 flex-wrap mt-1"><DeadlineBadges reel={reel} /></div>
+            {showClient && <p className="text-[10px] font-semibold truncate leading-tight" style={{ color: "#D6248A" }}>{client?.companyName || "クライアント不明"} ・ {monthLabel(reel.yearMonth)}</p>}
+            <p className="text-[13px] font-bold break-words leading-tight">{number ? `No.${number} ・ ` : ""}{reel.rush && "🔥 "}{reel.theme || "（テーマ未設定）"}</p>
+            <div className="flex items-center gap-1 flex-wrap mt-0.5">
+              <p className="text-[11px] truncate leading-tight" style={{ color: "#8B897F" }}>{reel.editInstructions || "編集指示未入力"}</p>
+              <DeadlineBadges reel={reel} />
+            </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {reel.rush && <Badge tone="red">🔥 即納案件</Badge>}
+          <div className="flex items-center gap-1 shrink-0">
+            {reel.rush && <Badge tone="red">🔥</Badge>}
             {reel.assignedStaffId && <Badge tone="gray">{users.find(u => u.id === reel.assignedStaffId)?.name || "担当者"}</Badge>}
             {reel.completedStages >= 5 && <Badge tone="teal">投稿済み</Badge>}
-            <ChevronRight size={16} style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
+            <ChevronRight size={14} style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
           </div>
         </div>
-        <div className="mt-3"><Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} /></div>
+        <div className="mt-1"><Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} /></div>
 
-        <div className="rounded-lg mt-2 p-1.5 flex items-center gap-1 flex-wrap" style={{ background: "#F4F2EA" }}>
+        <div className="rounded-lg mt-1 p-1 flex items-center gap-0.5 flex-wrap" style={{ background: "#F4F2EA" }}>
           {[
             { label: "①カット", assigneeId: reel.cutEditorId, done: reel.cutDone, toggle: toggleCutDone, canToggle: reel.cutDone || canToggleCut() },
             { label: "②初稿", assigneeId: reel.draftAssigneeId, done: reel.draftDone, toggle: toggleDraftDone, canToggle: reel.draftDone || canToggleDraft() },
@@ -1894,12 +1906,12 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                     if (t.readOnly || !canEdit || !canToggle) return;
                     t.toggle();
                   }}
-                  className="text-[11px] font-semibold px-2 py-1 rounded-full flex items-center gap-1"
+                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex items-center gap-0.5 leading-tight"
                   style={{ ...toneStyle, cursor: !t.readOnly && canEdit && canToggle ? "pointer" : "default", opacity: t.readOnly ? 1 : !canEdit || (!t.done && !canToggle) ? 0.5 : 1 }}
                 >
-                  {t.done ? <CircleCheck size={12} /> : <Circle size={12} />} {t.label}{person ? `：${person.name}` : t.readOnly ? "" : "：未割当"}{t.extra ? `（${t.extra}）` : ""}
+                  {t.done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : t.readOnly ? "" : "：未割当"}{t.extra ? `（${t.extra}）` : ""}
                 </button>
-                {i < arr.length - 1 && <span style={{ color: "#C4C2B8", fontSize: 11 }}>→</span>}
+                {i < arr.length - 1 && <span style={{ color: "#C4C2B8", fontSize: 10 }}>→</span>}
               </React.Fragment>
             );
           })}
@@ -2915,14 +2927,14 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [clientId, setClientId] = useState("");
   const client = clients.find(c => c.id === clientId);
   const shooters = users.filter(u => (u.roles || []).includes("shooter"));
-  const [registeredDate, setRegisteredDate] = useState(new Date().toISOString().slice(0, 10));
+  const [registeredDate, setRegisteredDate] = useState(toLocalDateStr(new Date()));
   const [commonShooterId, setCommonShooterId] = useState("");
   const [commonDeadline, setCommonDeadline] = useState("");
   const [commonInstructions, setCommonInstructions] = useState("");
   const [autoPostCount, setAutoPostCount] = useState(MAX_BULK_REELS);
   const [autoPostFirstDate, setAutoPostFirstDate] = useState("");
 
-  const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false });
+  const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false, cutToAI: false, draftToAI: false });
   const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
   const [lastRegisteredCount, setLastRegisteredCount] = useState(0);
 
@@ -2976,7 +2988,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         if (i >= count) return r;
         const d = new Date(anchor);
         d.setDate(d.getDate() + interval * i);
-        return { ...r, postPlanDate: d.toISOString().slice(0, 10) };
+        return { ...r, postPlanDate: toLocalDateStr(d) };
       });
     });
   };
@@ -3001,6 +3013,8 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         postPlanDate: r.postPlanDate,
         rush: r.rush,
         assignedStaffId: commonShooterId,
+        cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
+        draftAssigneeId: r.draftToAI ? AI_STAFF_ID : "",
         createdAt,
         // 編集指示まで入力済みの動画は「編集指示完了」の状態で、未入力の動画は「撮影完了」の状態で登録する
         completedStages: editInstructions.trim() ? 2 : 1,
@@ -3106,9 +3120,17 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
                 <TextInput type="date" value={r.postPlanDate} onChange={e => updateRow(r.key, { postPlanDate: e.target.value })} />
               </div>
             </div>
-            <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold mt-1.5" style={{ color: r.rush ? "#A32D2D" : "#A9A79C" }}>
-              <input type="checkbox" checked={r.rush} onChange={e => updateRow(r.key, { rush: e.target.checked })} /> 🔥 即納案件
-            </label>
+            <div className="flex items-center gap-3 flex-wrap mt-1.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: r.rush ? "#A32D2D" : "#A9A79C" }}>
+                <input type="checkbox" checked={r.rush} onChange={e => updateRow(r.key, { rush: e.target.checked })} /> 🔥 即納案件
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: r.cutToAI ? "#0E6B57" : "#A9A79C" }}>
+                <input type="checkbox" checked={!!r.cutToAI} onChange={e => updateRow(r.key, { cutToAI: e.target.checked })} /> ①カットをAI社員に任せる
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: r.draftToAI ? "#0E6B57" : "#A9A79C" }}>
+                <input type="checkbox" checked={!!r.draftToAI} onChange={e => updateRow(r.key, { draftToAI: e.target.checked })} /> ②初稿をAI社員に任せる
+              </label>
+            </div>
           </div>
         ))}
       </div>
@@ -3133,6 +3155,8 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
   const [ym, setYm] = useState(currentYearMonth());
   const [staffFilter, setStaffFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
+  const [editorFilter, setEditorFilter] = useState("");
+  const [keyword, setKeyword] = useState("");
   const [rushOnly, setRushOnly] = useState(false);
   const [sortOrder, setSortOrder] = useState("");
   const [contractStatusFilter, setContractStatusFilter] = useState("active");
@@ -3142,6 +3166,7 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
   const client = clients.find(c => c.id === clientId);
   const allClientsMode = clientId === "__all__";
   const pickableClients = clients.filter(c => !contractStatusFilter || (c.contractStatus || "active") === contractStatusFilter);
+  const editorFilterOptions = [...users.filter(u => (u.roles || []).includes("editor")), { id: AI_STAFF_ID, name: "AI社員" }];
 
   const numberMap = useMemo(() => {
     const sorted = [...reels].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -3175,6 +3200,13 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
     .filter(r => showAllMonths || r.yearMonth === ym)
     .filter(r => !staffFilter || r.assignedStaffId === staffFilter)
     .filter(r => !stageFilter || STAGE_FILTER_OPTIONS.find(o => o.key === stageFilter)?.test(r))
+    .filter(r => !editorFilter || r.cutEditorId === editorFilter || r.draftAssigneeId === editorFilter || r.editorSecondaryId === editorFilter)
+    .filter(r => {
+      if (!keyword.trim()) return true;
+      const kw = keyword.trim().toLowerCase();
+      const companyName = (clients.find(cl => cl.id === r.clientId)?.companyName || "");
+      return [r.theme, r.editInstructions, r.referenceVideoUrl, companyName].some(v => (v || "").toLowerCase().includes(kw));
+    })
     .filter(r => !rushOnly || r.rush)
     .sort((a, b) => {
       // 初稿日順・投稿予定日順は、日付未設定のものを常に末尾に置いた上で、新しい順／古い順を切り替える
@@ -3244,7 +3276,7 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
           className={inputCls}
           style={{ ...inputStyle, width: 180 }}
         >
-          <option value="__all__">すべての動画</option>
+          <option value="__all__">すべての動画（月別）</option>
           {fiscalMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
         </select>
         <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 180 }}>
@@ -3255,6 +3287,11 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
           <option value="">進行状況（絞り込みなし）</option>
           {STAGE_FILTER_OPTIONS.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
         </select>
+        <select value={editorFilter} onChange={e => setEditorFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
+          <option value="">編集者（全員）</option>
+          {editorFilterOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+        </select>
+        <TextInput value={keyword} onChange={e => setKeyword(e.target.value)} placeholder="キーワード検索" style={{ width: 180 }} />
         <button onClick={() => setRushOnly(s => !s)} className="text-sm font-semibold px-3 py-2 rounded-lg border flex items-center gap-1" style={{ borderColor: rushOnly ? "#F0A5A5" : "#DEDACD", background: rushOnly ? "#FCEBEB" : "#fff", color: rushOnly ? "#A32D2D" : "#5F5E5A" }}>
           🔥 即納案件のみ
         </button>
