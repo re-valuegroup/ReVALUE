@@ -2867,6 +2867,49 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
 // 通常の新規登録モーダル（NewReelModal）は1本ずつの登録用だが、こちらは「クライアント毎に12本まとめて撮影する」
 // という実際の運用に合わせて、クライアントを1つ選んだ上で複数本のテーマ・編集指示などを一覧でまとめて入力できるようにする。
 const MAX_BULK_REELS = 12;
+
+// 音声入力ボタン。認識したテキストをそのまま onResult に渡し、呼び出し側でテキスト欄に反映する
+// （NewReelModalの「音声で入力する」と違い、AIによる項目振り分けは行わず、話した内容をそのまま文字として反映するシンプルな方式）
+function DictationMicButton({ onResult }) {
+  const [recording, setRecording] = useState(false);
+  const recognitionRef = useRef(null);
+  const supported = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+  if (!supported) return null;
+  const toggle = () => {
+    if (recording) {
+      recognitionRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recognition = new SpeechRecognition();
+    recognition.lang = "ja-JP";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.onresult = (event) => {
+      let text = "";
+      for (let i = 0; i < event.results.length; i++) text += event.results[i][0].transcript;
+      onResult(text);
+    };
+    recognition.onerror = () => setRecording(false);
+    recognition.onend = () => setRecording(false);
+    recognitionRef.current = recognition;
+    recognition.start();
+    setRecording(true);
+  };
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      title={recording ? "録音を停止（話し終えたら押してください）" : "音声入力を開始"}
+      className={"shrink-0 p-1.5 rounded-lg" + (recording ? " animate-pulse" : "")}
+      style={{ background: recording ? "#A32D2D" : "#F4F2EA", color: recording ? "#fff" : "#5F5E5A" }}
+    >
+      <Mic size={13} />
+    </button>
+  );
+}
+
 function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail }) {
   const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
   const [clientId, setClientId] = useState("");
@@ -2876,10 +2919,30 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [commonShooterId, setCommonShooterId] = useState("");
   const [commonDeadline, setCommonDeadline] = useState("");
   const [commonInstructions, setCommonInstructions] = useState("");
+  const [autoPostCount, setAutoPostCount] = useState(MAX_BULK_REELS);
+  const [autoPostFirstDate, setAutoPostFirstDate] = useState("");
 
   const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false });
   const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
   const [lastRegisteredCount, setLastRegisteredCount] = useState(0);
+
+  // このクライアントの直近の編集指示（新しい順・重複なし・最大10件）を、候補として選べるようにする
+  const recentInstructions = useMemo(() => {
+    if (!clientId) return [];
+    return [...new Set(
+      reels.filter(r => r.clientId === clientId && r.editInstructions)
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        .map(r => r.editInstructions)
+    )].slice(0, 10);
+  }, [reels, clientId]);
+  const InstructionSuggestSelect = ({ onPick }) => (
+    recentInstructions.length > 0 && (
+      <select value="" onChange={e => { if (e.target.value) onPick(e.target.value); }} className={inputCls} style={{ ...inputStyle, fontSize: 11, padding: "4px 6px", marginTop: 4 }}>
+        <option value="">過去の編集指示（直近{recentInstructions.length}件）から選ぶ</option>
+        {recentInstructions.map((text, i) => <option key={i} value={text}>{text.length > 40 ? text.slice(0, 40) + "…" : text}</option>)}
+      </select>
+    )
+  );
 
   const updateRow = (key, patch) => { setLastRegisteredCount(0); setRows(prev => prev.map(r => r.key === key ? { ...r, ...patch } : r)); };
   const addRow = () => setRows(prev => prev.length >= MAX_BULK_REELS ? prev : [...prev, makeEmptyRow()]);
@@ -2887,6 +2950,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const resetAll = () => {
     setRows(Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
     setCommonShooterId(""); setCommonDeadline(""); setCommonInstructions("");
+    setAutoPostCount(MAX_BULK_REELS); setAutoPostFirstDate("");
   };
 
   // 共通のチェック提出期限・編集指示を、まだ個別入力されていない行だけに反映する
@@ -2896,6 +2960,25 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
       deadline: r.deadline || commonDeadline,
       editInstructions: r.editInstructions || commonInstructions,
     })));
+  };
+
+  // 「1本目の投稿予定日」と「月の投稿本数」から、1ヶ月の中でバランスよく投稿予定日が並ぶように自動設定する
+  // 例：月4本なら、その月の日数（約28〜31日）÷4本＝約7日間隔で、7日・14日・21日・28日のように均等に配置する
+  const autoDistributePostDates = () => {
+    if (!autoPostFirstDate || !autoPostCount) return;
+    const count = Math.max(1, Math.min(MAX_BULK_REELS, autoPostCount));
+    const anchor = new Date(`${autoPostFirstDate}T00:00:00`);
+    const daysInMonth = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
+    const interval = Math.max(1, Math.floor(daysInMonth / count));
+    setRows(prev => {
+      const base = prev.length < count ? [...prev, ...Array.from({ length: count - prev.length }, makeEmptyRow)] : prev;
+      return base.map((r, i) => {
+        if (i >= count) return r;
+        const d = new Date(anchor);
+        d.setDate(d.getDate() + interval * i);
+        return { ...r, postPlanDate: d.toISOString().slice(0, 10) };
+      });
+    });
   };
 
   const validRows = rows.filter(r => r.theme.trim());
@@ -2967,11 +3050,31 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
             <TextInput type="date" value={commonDeadline} onChange={e => setCommonDeadline(e.target.value)} />
           </Field>
           <Field label="編集指示テンプレート（任意・未入力行に反映）">
-            <TextArea rows={1} value={commonInstructions} onChange={e => setCommonInstructions(e.target.value)} placeholder="全動画共通のテロップの雰囲気など" />
+            <div className="flex items-start gap-1.5">
+              <TextArea rows={1} value={commonInstructions} onChange={e => setCommonInstructions(e.target.value)} placeholder="全動画共通のテロップの雰囲気など" className="flex-1" />
+              <DictationMicButton onResult={text => setCommonInstructions(text)} />
+            </div>
+            <InstructionSuggestSelect onPick={text => setCommonInstructions(text)} />
           </Field>
         </div>
         <div className="flex justify-end mt-1">
           <button type="button" onClick={applyCommonToEmptyRows} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }}>未入力の行に共通設定を反映</button>
+        </div>
+
+        <div className="mt-3 pt-3" style={{ borderTop: "1px dashed #DEDACD" }}>
+          <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>投稿予定日をバランスよく自動設定</p>
+          <div className="grid sm:grid-cols-3 gap-3 items-end">
+            <Field label="月の投稿本数">
+              <select value={autoPostCount} onChange={e => setAutoPostCount(Number(e.target.value))} className={inputCls} style={inputStyle}>
+                {Array.from({ length: MAX_BULK_REELS }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}本</option>)}
+              </select>
+            </Field>
+            <Field label="1本目の投稿予定日">
+              <TextInput type="date" value={autoPostFirstDate} onChange={e => setAutoPostFirstDate(e.target.value)} />
+            </Field>
+            <button type="button" onClick={autoDistributePostDates} disabled={!autoPostFirstDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>投稿予定日を自動設定</button>
+          </div>
+          <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>例：月4本なら約7日間隔（7日・14日・21日・28日のように）で、1本目から順に投稿予定日欄へ自動入力されます（該当する行の投稿予定日は上書きされ、行が足りない場合は自動で追加されます）。</p>
         </div>
       </div>
 
@@ -2986,10 +3089,22 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
               )}
             </div>
             <div className="grid sm:grid-cols-2 gap-2">
-              <TextArea rows={1} value={r.editInstructions} onChange={e => updateRow(r.key, { editInstructions: e.target.value })} placeholder="編集指示（任意・空欄は共通テンプレートを使用）" />
+              <div>
+                <div className="flex items-start gap-1.5">
+                  <TextArea rows={1} value={r.editInstructions} onChange={e => updateRow(r.key, { editInstructions: e.target.value })} placeholder="編集指示（任意・空欄は共通テンプレートを使用）" className="flex-1" />
+                  <DictationMicButton onResult={text => updateRow(r.key, { editInstructions: text })} />
+                </div>
+                <InstructionSuggestSelect onPick={text => updateRow(r.key, { editInstructions: text })} />
+              </div>
               <TextInput value={r.referenceVideoUrl} onChange={e => updateRow(r.key, { referenceVideoUrl: e.target.value })} placeholder="参考動画URL（任意）" />
-              <TextInput type="date" value={r.deadline} onChange={e => updateRow(r.key, { deadline: e.target.value })} title="チェック提出期限（任意・空欄は共通設定を使用）" />
-              <TextInput type="date" value={r.postPlanDate} onChange={e => updateRow(r.key, { postPlanDate: e.target.value })} title="投稿予定日（任意）" />
+              <div>
+                <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>チェック提出期限（任意・空欄は共通設定を使用）</p>
+                <TextInput type="date" value={r.deadline} onChange={e => updateRow(r.key, { deadline: e.target.value })} />
+              </div>
+              <div>
+                <p className="text-[10px] mb-0.5" style={{ color: "#8B897F" }}>投稿予定日（任意）</p>
+                <TextInput type="date" value={r.postPlanDate} onChange={e => updateRow(r.key, { postPlanDate: e.target.value })} />
+              </div>
             </div>
             <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold mt-1.5" style={{ color: r.rush ? "#A32D2D" : "#A9A79C" }}>
               <input type="checkbox" checked={r.rush} onChange={e => updateRow(r.key, { rush: e.target.checked })} /> 🔥 即納案件
