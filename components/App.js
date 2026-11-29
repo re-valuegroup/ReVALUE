@@ -2561,7 +2561,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
   );
 }
 
-function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate, onClose }) {
+function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate, onSaveDraft, onGoDrafts, onClose }) {
   const [selectedClientId, setSelectedClientId] = useState(initialClientId || "");
   const client = clients.find(c => c.id === selectedClientId);
   const existingReels = allReels.filter(r => r.clientId === selectedClientId);
@@ -2686,6 +2686,14 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
       ? new Date(`${registeredDate}T${now.toTimeString().slice(0, 8)}`).toISOString()
       : now.toISOString();
     onCreate({ ...base, ...formRest, createdAt, completedStages: stage });
+  };
+
+  // 入力途中の内容をそのまま「下書き」として保存する（テーマ未入力でも保存可。クライアント選択は必須）。
+  // 保存した下書きは「動画下書き一覧」ページで後から内容を確認し、本登録できる。
+  const saveDraft = () => {
+    if (!client) return;
+    onSaveDraft({ clientId: client.id, source: "single", ...form });
+    onClose();
   };
 
   return (
@@ -2868,6 +2876,9 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
 
         <div className="flex justify-end gap-2 mt-2 pt-2 shrink-0" style={{ borderTop: "1px solid #EFEDE4" }}>
           <button onClick={onClose} className="text-sm font-semibold px-4 py-2 rounded-lg border" style={{ borderColor: "#DEDACD" }}>キャンセル</button>
+          {onSaveDraft && (
+            <button onClick={saveDraft} disabled={!client} className="text-sm font-semibold px-4 py-2 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }} title="入力途中の内容を下書きとして保存し、後から「動画下書き一覧」で本登録できます">下書き保存</button>
+          )}
           <ConfirmButton onConfirm={submit} disabled={!client || !form.theme.trim()} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>登録する</ConfirmButton>
         </div>
       </div>
@@ -2922,7 +2933,7 @@ function DictationMicButton({ onResult }) {
   );
 }
 
-function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail }) {
+function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail, onSaveDrafts, onGoDrafts }) {
   const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
   const [clientId, setClientId] = useState("");
   const client = clients.find(c => c.id === clientId);
@@ -2937,6 +2948,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false, cutToAI: false, draftToAI: false });
   const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
   const [lastRegisteredCount, setLastRegisteredCount] = useState(0);
+  const [lastDraftSavedCount, setLastDraftSavedCount] = useState(0);
 
   // このクライアントの直近の編集指示（新しい順・重複なし・最大10件）を、候補として選べるようにする
   const recentInstructions = useMemo(() => {
@@ -3025,6 +3037,32 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
     resetAll();
   };
 
+  // テーマ以外の項目だけ入力済みの行も含めて、何かしら入力がある行を「下書き保存」の対象にする
+  // （下書きは後から人間が見返して仕上げるためのものなので、テーマ未入力でも保存できるようにする）
+  const isRowFilled = (r) => !!(r.theme.trim() || r.editInstructions.trim() || r.referenceVideoUrl.trim() || r.deadline || r.postPlanDate || r.rush || r.cutToAI || r.draftToAI);
+  const draftableRows = rows.filter(isRowFilled);
+
+  const saveDrafts = () => {
+    if (!client || draftableRows.length === 0) return;
+    const drafts = draftableRows.map(r => ({
+      clientId: client.id,
+      source: "bulk",
+      theme: r.theme.trim(),
+      editInstructions: r.editInstructions || commonInstructions,
+      referenceVideoUrl: r.referenceVideoUrl,
+      deadline: r.deadline || commonDeadline,
+      postPlanDate: r.postPlanDate,
+      rush: r.rush,
+      assignedStaffId: commonShooterId,
+      cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
+      draftAssigneeId: r.draftToAI ? AI_STAFF_ID : "",
+      registeredDate,
+    }));
+    onSaveDrafts(drafts);
+    setLastDraftSavedCount(drafts.length);
+    resetAll();
+  };
+
   return (
     <div>
       <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
@@ -3036,6 +3074,12 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         <div className="rounded-xl p-3 mb-4 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#D6F0EA" }}>
           <span className="text-sm font-bold flex items-center gap-1.5" style={{ color: "#0E6B57" }}><CircleCheck size={15} /> {lastRegisteredCount}本の動画を登録しました</span>
           {onGoReels && client && <button onClick={() => onGoReels(client.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white" style={{ background: "#0E6B57" }}>動画制作管理で確認する</button>}
+        </div>
+      )}
+      {lastDraftSavedCount > 0 && (
+        <div className="rounded-xl p-3 mb-4 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#FBE4F1" }}>
+          <span className="text-sm font-bold flex items-center gap-1.5" style={{ color: "#96185E" }}><CircleCheck size={15} /> {lastDraftSavedCount}本を下書き保存しました</span>
+          {onGoDrafts && <button onClick={onGoDrafts} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white" style={{ background: "#96185E" }}>動画下書き一覧で確認する</button>}
         </div>
       )}
 
@@ -3141,6 +3185,11 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         </button>
         <div className="flex items-center gap-2">
           <span className="text-xs" style={{ color: "#8B897F" }}>テーマ入力済み：{validRows.length}本</span>
+          {onSaveDrafts && (
+            <button type="button" onClick={saveDrafts} disabled={!client || draftableRows.length === 0} className="text-sm font-semibold px-4 py-2 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD", color: "#5F5E5A" }} title="入力途中の内容を下書きとして保存し、後から「動画下書き一覧」で本登録できます">
+              下書き保存（{draftableRows.length}本）
+            </button>
+          )}
           <ConfirmButton onConfirm={submit} disabled={!client || validRows.length === 0} className="text-sm font-semibold px-4 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#D6248A" }}>
             {validRows.length}本をまとめて登録する
           </ConfirmButton>
@@ -3150,7 +3199,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   );
 }
 
-function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalendarEvents, currentUser, focusClientId, focusReelId, onDirtyChange }) {
+function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalendarEvents, currentUser, focusClientId, focusReelId, onDirtyChange, onSaveDrafts, onGoDrafts }) {
   const [clientId, setClientId] = useState(focusClientId || "__all__");
   const [ym, setYm] = useState(currentYearMonth());
   const [staffFilter, setStaffFilter] = useState("");
@@ -3335,9 +3384,133 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
           users={users}
           allReels={reels}
           onCreate={createReel}
+          onSaveDraft={onSaveDrafts ? (d) => onSaveDrafts([d]) : null}
+          onGoDrafts={onGoDrafts}
           onClose={() => setShowNew(false)}
         />
       )}
+    </div>
+  );
+}
+
+// 「新規動画登録」「一括新規動画登録」で保存した下書きの一覧ページ。
+// 下書きは本登録前の動画案件として reel_drafts テーブルに保存されており、ここで内容を確認・修正したうえで
+// 「本登録する」を押すと、正式な動画案件（reels）として動画制作管理に登録される。
+function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setReels, currentUser, onGoReels }) {
+  const [clientFilter, setClientFilter] = useState("");
+  const editors = users.filter(u => (u.roles || []).includes("editor"));
+  const shooters = users.filter(u => (u.roles || []).includes("shooter"));
+  const directors = users.filter(u => (u.roles || []).includes("director"));
+  const snsStaff = users.filter(u => (u.roles || []).includes("sns"));
+  const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
+
+  const list = [...reelDrafts]
+    .filter(d => !clientFilter || d.clientId === clientFilter)
+    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+  const update = (id, patch) => setReelDrafts(prev => prev.map(d => d.id === id ? { ...d, ...patch } : d));
+  const remove = (id) => setReelDrafts(prev => prev.filter(d => d.id !== id));
+
+  // 下書きの内容をもとに正式な動画案件を作成し、動画制作管理に登録する。登録後はこの下書きを一覧から削除する。
+  const register = (draft) => {
+    const client = clients.find(c => c.id === draft.clientId);
+    if (!client || !(draft.theme || "").trim()) return;
+    const registeredDate = draft.registeredDate || toLocalDateStr(new Date());
+    const ym = registeredDate.slice(0, 7);
+    const now = new Date();
+    const createdAt = new Date(`${registeredDate}T${now.toTimeString().slice(0, 8)}`).toISOString();
+    let stage = (draft.editInstructions || "").trim() ? 2 : 1;
+    if (stage >= 2 && draft.cutDone && draft.draftDone) stage = 3;
+    const rest = { ...draft };
+    delete rest.id; delete rest.createdAt; delete rest.createdBy; delete rest.source; delete rest.registeredDate; delete rest.clientId;
+    const newReel = { ...emptyReel(client.id, ym), ...rest, createdAt, completedStages: stage };
+    setReels(prev => [...prev, newReel]);
+    remove(draft.id);
+    if (onGoReels) onGoReels(client.id);
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
+        <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 20, fontWeight: 700 }}>動画下書き一覧</h2>
+      </div>
+      <p className="text-xs mb-4" style={{ color: "#8B897F" }}>「新規動画登録」「一括新規動画登録」で下書き保存した動画の一覧です。内容を確認・修正してから「本登録する」を押すと、動画制作管理に正式に登録されます（テーマの入力が必要です）。</p>
+
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <select value={clientFilter} onChange={e => setClientFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 220 }}>
+          <option value="">すべてのクライアント</option>
+          {clients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
+        </select>
+        <span className="text-xs" style={{ color: "#8B897F" }}>下書き {list.length}件</span>
+      </div>
+
+      {list.length === 0 && <p className="text-sm" style={{ color: "#8B897F" }}>下書きはありません。</p>}
+
+      <div className="flex flex-col gap-3">
+        {list.map(d => {
+          const draftClient = clients.find(c => c.id === d.clientId);
+          const creator = users.find(u => u.id === d.createdBy);
+          return (
+            <div key={d.id} className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
+              <div className="flex items-start justify-between gap-3 mb-2 flex-wrap">
+                <div>
+                  <p className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>{draftClient?.companyName || "クライアント不明"}</p>
+                  <p className="text-[10px] mt-0.5" style={{ color: "#A9A79C" }}>
+                    {d.createdAt ? new Date(d.createdAt).toLocaleString("ja-JP") : ""}{creator ? ` ・ ${creator.name}が保存` : ""}{d.source === "bulk" ? "（一括新規動画登録から）" : d.source === "single" ? "（新規動画登録から）" : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <ConfirmButton onConfirm={() => remove(d.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#F0A5A5", color: "#A32D2D" }}>削除</ConfirmButton>
+                  <ConfirmButton onConfirm={() => register(d)} disabled={!draftClient || !(d.theme || "").trim()} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#0E6B57" }}>本登録する</ConfirmButton>
+                </div>
+              </div>
+
+              <Field label="テーマ"><TextInput value={d.theme || ""} onChange={e => update(d.id, { theme: e.target.value })} placeholder="テーマ" /></Field>
+              <Field label="編集指示"><TextArea rows={2} value={d.editInstructions || ""} onChange={e => update(d.id, { editInstructions: e.target.value })} /></Field>
+              <div className="grid sm:grid-cols-2 gap-2">
+                <Field label="参考動画URL"><TextInput value={d.referenceVideoUrl || ""} onChange={e => update(d.id, { referenceVideoUrl: e.target.value })} /></Field>
+                <Field label="担当撮影者">
+                  <select value={d.assignedStaffId || ""} onChange={e => update(d.id, { assignedStaffId: e.target.value })} className={inputCls} style={inputStyle}>
+                    <option value="">未割り当て</option>
+                    {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} /></Field>
+                <Field label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} /></Field>
+                <Field label="登録日（本登録時の登録日・年月として使用）"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} /></Field>
+                <Field label="①カット担当">
+                  <select value={d.cutEditorId || ""} onChange={e => update(d.id, { cutEditorId: e.target.value })} className={inputCls} style={inputStyle}>
+                    <option value="">未割り当て</option>
+                    {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="②初稿担当">
+                  <select value={d.draftAssigneeId || ""} onChange={e => update(d.id, { draftAssigneeId: e.target.value })} className={inputCls} style={inputStyle}>
+                    <option value="">未割り当て</option>
+                    {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="③チェック担当">
+                  <select value={d.editorSecondaryId || ""} onChange={e => update(d.id, { editorSecondaryId: e.target.value })} className={inputCls} style={inputStyle}>
+                    <option value="">未割り当て</option>
+                    {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </Field>
+                <Field label="④投稿担当">
+                  <select value={d.postAssigneeId || ""} onChange={e => update(d.id, { postAssigneeId: e.target.value })} className={inputCls} style={inputStyle}>
+                    <option value="">未割り当て</option>
+                    {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <label className="flex items-center gap-2 text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer mt-2" style={{ background: d.rush ? "#FCEBEB" : "#F4F2EA", color: d.rush ? "#A32D2D" : "#5F5E5A", border: d.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
+                <input type="checkbox" checked={!!d.rush} onChange={e => update(d.id, { rush: e.target.checked })} />
+                🔥 即納案件（納期が短い）
+              </label>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -6936,6 +7109,7 @@ function AppInner() {
   const [notificationSettings, setNotificationSettings] = useState([]);
   const [boardPosts, setBoardPosts] = useState([]);
   const [calendarEvents, setCalendarEvents] = useState([]);
+  const [reelDrafts, setReelDrafts] = useState([]);
   const [currentUser, setCurrentUser] = useState(null);
   const [page, setPage] = useState("dashboard");
   const [openClientId, setOpenClientId] = useState(null);
@@ -6988,7 +7162,7 @@ function AppInner() {
     });
   };
 
-  const prevIds = useRef({ clients: new Set(), reels: new Set(), users: new Set(), finance: new Set(), payRates: new Set(), shootLogs: new Set(), directorLogs: new Set(), editorLogs: new Set(), snsLogs: new Set(), manualProjectLogs: new Set(), notificationSettings: new Set(), boardPosts: new Set(), calendarEvents: new Set() });
+  const prevIds = useRef({ clients: new Set(), reels: new Set(), users: new Set(), finance: new Set(), payRates: new Set(), shootLogs: new Set(), directorLogs: new Set(), editorLogs: new Set(), snsLogs: new Set(), manualProjectLogs: new Set(), notificationSettings: new Set(), boardPosts: new Set(), calendarEvents: new Set(), reelDrafts: new Set() });
 
   // 認証セッションの監視
   useEffect(() => {
@@ -7005,8 +7179,8 @@ function AppInner() {
   // ログイン後：全データ読み込み＋自分のプロフィール特定
   const loadAllData = async () => {
     try {
-      const [u, c, r, f, pr, sl, dl, el, sn, mp, ns, b, ev] = await Promise.all([
-        fetchAll("profiles"), fetchAll("clients"), fetchAll("reels"), fetchAll("finance", "client_id"), fetchAll("pay_rates", "year_month"), fetchAll("shoot_logs"), fetchAll("director_logs"), fetchAll("editor_logs"), fetchAll("sns_logs"), fetchAll("manual_project_logs"), fetchAll("notification_settings"), fetchAll("board_posts"), fetchAll("calendar_events"),
+      const [u, c, r, f, pr, sl, dl, el, sn, mp, ns, b, ev, rd] = await Promise.all([
+        fetchAll("profiles"), fetchAll("clients"), fetchAll("reels"), fetchAll("finance", "client_id"), fetchAll("pay_rates", "year_month"), fetchAll("shoot_logs"), fetchAll("director_logs"), fetchAll("editor_logs"), fetchAll("sns_logs"), fetchAll("manual_project_logs"), fetchAll("notification_settings"), fetchAll("board_posts"), fetchAll("calendar_events"), fetchAll("reel_drafts"),
       ]);
       const normalizedReels = r.map(normalizeReel);
       setUsers(u);
@@ -7022,6 +7196,7 @@ function AppInner() {
       setNotificationSettings(ns);
       setBoardPosts(b);
       setCalendarEvents(ev);
+      setReelDrafts(rd);
       prevIds.current = {
         clients: new Set(c.map(x => x.id)),
         reels: new Set(normalizedReels.map(x => x.id)),
@@ -7036,6 +7211,7 @@ function AppInner() {
         notificationSettings: new Set(ns.map(x => x.id)),
         boardPosts: new Set(b.map(x => x.id)),
         calendarEvents: new Set(ev.map(x => x.id)),
+        reelDrafts: new Set(rd.map(x => x.id)),
       };
       const me = u.find(x => x.authUserId === session?.user?.id);
       setCurrentUser(me || null);
@@ -7105,6 +7281,7 @@ function AppInner() {
   const syncNotificationSettings = useCallback(makeSync("notification_settings", "id", "id"), [dataLoaded]);
   const syncBoardPosts = useCallback(makeSync("board_posts", "id", "id"), [dataLoaded]);
   const syncCalendarEvents = useCallback(makeSync("calendar_events", "id", "id"), [dataLoaded]);
+  const syncReelDrafts = useCallback(makeSync("reel_drafts", "id", "id"), [dataLoaded]);
 
   useEffect(() => { syncClients(clients); }, [clients]);
   useEffect(() => { syncReels(reels); }, [reels]);
@@ -7119,6 +7296,7 @@ function AppInner() {
   useEffect(() => { syncNotificationSettings(notificationSettings); }, [notificationSettings]);
   useEffect(() => { syncBoardPosts(boardPosts); }, [boardPosts]);
   useEffect(() => { syncCalendarEvents(calendarEvents); }, [calendarEvents]);
+  useEffect(() => { syncReelDrafts(reelDrafts); }, [reelDrafts]);
 
   // ③チェック通知メール：①②が完了し、まだ③チェックが提出されていない状態に
   // 新しくなった動画を検知して、通知設定に登録されたメール宛先へ送信する（担当者・依頼内容の変更ではなく、
@@ -7157,6 +7335,13 @@ function AppInner() {
   const goReelDetail = (clientId, reelId) => { navigateTo("reels", { reelsFocusClient: clientId, reelsFocusReelId: reelId }); };
   const goTaskSection = (section) => { navigateTo("tasks"); setTaskSection(section); setTaskNavOpen(true); };
   const goClientDetail = (clientId) => { navigateTo("clients", { openClientId: clientId }); };
+  const goReelDrafts = () => { navigateTo("reeldrafts"); };
+  // 新規動画登録・一括新規動画登録の「下書き保存」から呼ばれる。保存した人・保存日時を記録しておき、
+  // 後から「動画下書き一覧」ページで人間が内容を確認して本登録できるようにする。
+  const saveReelDrafts = (drafts) => {
+    const now = new Date().toISOString();
+    setReelDrafts(prev => [...prev, ...drafts.map(d => ({ id: uid("reeldraft"), createdAt: now, createdBy: currentUser?.id || null, ...d }))]);
+  };
   const logout = async () => { await supabase.auth.signOut(); setPage("dashboard"); };
 
   const [impersonating, setImpersonating] = useState(false);
@@ -7189,6 +7374,7 @@ function AppInner() {
       { key: "clients", label: "クライアント", icon: Users, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
+      { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
@@ -7237,8 +7423,9 @@ function AppInner() {
     switch (page) {
       case "dashboard": return <DashboardPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} currentUser={currentUser} finance={finance} boardPosts={boardPosts} setBoardPosts={setBoardPosts} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoTaskSection={goTaskSection} />;
       case "clients": return <ClientsPage clients={clients} setClients={setClients} finance={finance} setFinance={setFinance} reels={reels} users={users} currentUser={currentUser} onOpenClient={setOpenClientId} onDirtyChange={registerDirtyReel} />;
-      case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} />;
-      case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} />;
+      case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
+      case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
+      case "reeldrafts": return <ReelDraftsPage clients={clients} users={activeUsers} reelDrafts={reelDrafts} setReelDrafts={setReelDrafts} reels={reels} setReels={setReels} currentUser={currentUser} onGoReels={goReels} />;
       case "clientcheckwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="clientcheck" />;
       case "postwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="post" />;
       case "research": return <ResearchPage clients={clients} reels={reels} setReels={setReels} />;
