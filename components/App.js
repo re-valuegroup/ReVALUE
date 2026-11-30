@@ -2944,6 +2944,11 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [commonInstructions, setCommonInstructions] = useState("");
   const [autoPostCount, setAutoPostCount] = useState(MAX_BULK_REELS);
   const [autoPostFirstDate, setAutoPostFirstDate] = useState("");
+  // チェック提出期限は、投稿予定日のように均等配置するのではなく、月に2回だけ締切日を設けて
+  // 前半・後半でまとめて編集してもらう運用のため、本数で区切って2つの期限を設定できるようにする
+  const [deadlineSplitCount, setDeadlineSplitCount] = useState(Math.ceil(MAX_BULK_REELS / 2));
+  const [deadlineFirst, setDeadlineFirst] = useState("");
+  const [deadlineSecond, setDeadlineSecond] = useState("");
 
   const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false, cutToAI: false, draftToAI: false });
   const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
@@ -3003,6 +3008,17 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         return { ...r, postPlanDate: toLocalDateStr(d) };
       });
     });
+  };
+
+  // チェック提出期限を本数で区切って2つの日付にまとめて設定する（例：1〜6本目はこの日、7〜12本目はこの日）。
+  // どちらか一方だけ入力されている場合は、もう一方の対象行のチェック提出期限はそのままにする。
+  const applySplitDeadlines = () => {
+    if (!deadlineFirst && !deadlineSecond) return;
+    const splitAt = Math.max(0, Math.min(rows.length, deadlineSplitCount));
+    setRows(prev => prev.map((r, i) => {
+      const value = i < splitAt ? deadlineFirst : deadlineSecond;
+      return value ? { ...r, deadline: value } : r;
+    }));
   };
 
   const validRows = rows.filter(r => r.theme.trim());
@@ -3133,6 +3149,27 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
             <button type="button" onClick={autoDistributePostDates} disabled={!autoPostFirstDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>投稿予定日を自動設定</button>
           </div>
           <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>例：月4本なら約7日間隔（7日・14日・21日・28日のように）で、1本目から順に投稿予定日欄へ自動入力されます（該当する行の投稿予定日は上書きされ、行が足りない場合は自動で追加されます）。</p>
+        </div>
+
+        <div className="mt-3 pt-3" style={{ borderTop: "1px dashed #DEDACD" }}>
+          <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>チェック提出期限をまとめて設定（本数で区切って2つの期限を設定）</p>
+          <div className="grid sm:grid-cols-3 gap-3 items-end">
+            <Field label="①の本数（1本目から何本目まで）">
+              <select value={deadlineSplitCount} onChange={e => setDeadlineSplitCount(Number(e.target.value))} className={inputCls} style={inputStyle}>
+                {Array.from({ length: MAX_BULK_REELS - 1 }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}本目まで</option>)}
+              </select>
+            </Field>
+            <Field label={`①の提出期限（1〜${deadlineSplitCount}本目）`}>
+              <TextInput type="date" value={deadlineFirst} onChange={e => setDeadlineFirst(e.target.value)} />
+            </Field>
+            <Field label={`②の提出期限（${deadlineSplitCount + 1}〜${rows.length}本目）`}>
+              <TextInput type="date" value={deadlineSecond} onChange={e => setDeadlineSecond(e.target.value)} />
+            </Field>
+          </div>
+          <div className="flex justify-end mt-1">
+            <button type="button" onClick={applySplitDeadlines} disabled={!deadlineFirst && !deadlineSecond} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>チェック提出期限をまとめて設定</button>
+          </div>
+          <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>例：1〜6本目はこの日、7〜12本目はこの日、のように月2回の締切でまとめて編集してもらう場合に使います（該当する行のチェック提出期限は上書きされます）。</p>
         </div>
       </div>
 
@@ -3408,8 +3445,61 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     .filter(d => !clientFilter || d.clientId === clientFilter)
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
 
+  // 一括設定（下記パネル）用に、保存した順（登録順）に並べたクライアント絞り込み済みの下書き一覧。
+  // 「1本目」「6本目」などの本数指定は、この保存順を基準にする。
+  const clientDraftsAsc = clientFilter ? [...list].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0)) : [];
+
   const update = (id, patch) => setReelDrafts(prev => prev.map(d => d.id === id ? { ...d, ...patch } : d));
   const remove = (id) => setReelDrafts(prev => prev.filter(d => d.id !== id));
+
+  // 以下、一括新規動画登録ページと同じ考え方で、絞り込み中のクライアントの下書きをまとめて修正するための機能。
+  // 下書きは後から人間が内容を見返して直すことがあるため、一括登録時と同様の一括設定をここでも使えるようにする。
+  const [bulkShooterId, setBulkShooterId] = useState("");
+  const [bulkInstructions, setBulkInstructions] = useState("");
+  const [bulkAutoPostCount, setBulkAutoPostCount] = useState(1);
+  const [bulkAutoPostFirstDate, setBulkAutoPostFirstDate] = useState("");
+  const [bulkDeadlineSplitCount, setBulkDeadlineSplitCount] = useState(1);
+  const [bulkDeadlineFirst, setBulkDeadlineFirst] = useState("");
+  const [bulkDeadlineSecond, setBulkDeadlineSecond] = useState("");
+
+  const applyBulkShooter = () => {
+    if (clientDraftsAsc.length === 0) return;
+    const ids = new Set(clientDraftsAsc.map(d => d.id));
+    setReelDrafts(prev => prev.map(d => ids.has(d.id) ? { ...d, assignedStaffId: bulkShooterId } : d));
+  };
+
+  const applyBulkInstructions = () => {
+    if (clientDraftsAsc.length === 0 || !bulkInstructions.trim()) return;
+    const ids = new Set(clientDraftsAsc.map(d => d.id));
+    setReelDrafts(prev => prev.map(d => (ids.has(d.id) && !(d.editInstructions || "").trim()) ? { ...d, editInstructions: bulkInstructions } : d));
+  };
+
+  const applyBulkAutoPostDates = () => {
+    if (clientDraftsAsc.length === 0 || !bulkAutoPostFirstDate) return;
+    const count = Math.max(1, Math.min(clientDraftsAsc.length, bulkAutoPostCount));
+    const anchor = new Date(`${bulkAutoPostFirstDate}T00:00:00`);
+    const daysInMonth = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0).getDate();
+    const interval = Math.max(1, Math.floor(daysInMonth / count));
+    const patches = new Map();
+    clientDraftsAsc.slice(0, count).forEach((d, i) => {
+      const dt = new Date(anchor);
+      dt.setDate(dt.getDate() + interval * i);
+      patches.set(d.id, toLocalDateStr(dt));
+    });
+    setReelDrafts(prev => prev.map(d => patches.has(d.id) ? { ...d, postPlanDate: patches.get(d.id) } : d));
+  };
+
+  // チェック提出期限を本数で区切って2つの日付にまとめて設定する（例：1〜6本目はこの日、7〜12本目はこの日）
+  const applyBulkSplitDeadlines = () => {
+    if (clientDraftsAsc.length === 0 || (!bulkDeadlineFirst && !bulkDeadlineSecond)) return;
+    const splitAt = Math.max(0, Math.min(clientDraftsAsc.length, bulkDeadlineSplitCount));
+    const patches = new Map();
+    clientDraftsAsc.forEach((d, i) => {
+      const value = i < splitAt ? bulkDeadlineFirst : bulkDeadlineSecond;
+      if (value) patches.set(d.id, value);
+    });
+    setReelDrafts(prev => prev.map(d => patches.has(d.id) ? { ...d, deadline: patches.get(d.id) } : d));
+  };
 
   // 下書きの内容をもとに正式な動画案件を作成し、動画制作管理に登録する。登録後はこの下書きを一覧から削除する。
   const register = (draft) => {
@@ -3443,6 +3533,64 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
         </select>
         <span className="text-xs" style={{ color: "#8B897F" }}>下書き {list.length}件</span>
       </div>
+
+      {clientFilter && clientDraftsAsc.length > 0 && (
+        <div className="rounded-2xl p-4 mb-4" style={{ background: "#FAF8F3", border: "1px solid #DEDACD" }}>
+          <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>選択中のクライアントの下書きをまとめて設定（一括新規動画登録と同じ操作です・保存した順を1本目として数えます・{clientDraftsAsc.length}件が対象）</p>
+
+          <div className="grid sm:grid-cols-3 gap-3 items-end mb-2">
+            <Field label="担当撮影者（全件に反映）">
+              <select value={bulkShooterId} onChange={e => setBulkShooterId(e.target.value)} className={inputCls} style={inputStyle}>
+                <option value="">未割り当て</option>
+                {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
+              </select>
+            </Field>
+            <button type="button" onClick={applyBulkShooter} className="text-xs font-semibold px-3 py-2 rounded-lg text-white h-fit" style={{ background: "#16171B" }}>担当撮影者を全件に反映</button>
+          </div>
+
+          <div className="grid sm:grid-cols-3 gap-3 items-end mb-2">
+            <Field label="編集指示テンプレート（未入力の下書きのみ反映）">
+              <TextArea rows={1} value={bulkInstructions} onChange={e => setBulkInstructions(e.target.value)} placeholder="全動画共通のテロップの雰囲気など" />
+            </Field>
+            <button type="button" onClick={applyBulkInstructions} disabled={!bulkInstructions.trim()} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>未入力の下書きに反映</button>
+          </div>
+
+          <div className="pt-2" style={{ borderTop: "1px dashed #DEDACD" }}>
+            <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>投稿予定日をバランスよく自動設定</p>
+            <div className="grid sm:grid-cols-3 gap-3 items-end">
+              <Field label="本数">
+                <select value={bulkAutoPostCount} onChange={e => setBulkAutoPostCount(Number(e.target.value))} className={inputCls} style={inputStyle}>
+                  {Array.from({ length: clientDraftsAsc.length }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}本</option>)}
+                </select>
+              </Field>
+              <Field label="1本目の投稿予定日">
+                <TextInput type="date" value={bulkAutoPostFirstDate} onChange={e => setBulkAutoPostFirstDate(e.target.value)} />
+              </Field>
+              <button type="button" onClick={applyBulkAutoPostDates} disabled={!bulkAutoPostFirstDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>投稿予定日を自動設定</button>
+            </div>
+          </div>
+
+          <div className="pt-2 mt-2" style={{ borderTop: "1px dashed #DEDACD" }}>
+            <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>チェック提出期限をまとめて設定（本数で区切って2つの期限を設定）</p>
+            <div className="grid sm:grid-cols-3 gap-3 items-end">
+              <Field label="①の本数（1本目から何本目まで）">
+                <select value={bulkDeadlineSplitCount} onChange={e => setBulkDeadlineSplitCount(Number(e.target.value))} className={inputCls} style={inputStyle}>
+                  {Array.from({ length: Math.max(1, clientDraftsAsc.length - 1) }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}本目まで</option>)}
+                </select>
+              </Field>
+              <Field label={`①の提出期限（1〜${bulkDeadlineSplitCount}本目）`}>
+                <TextInput type="date" value={bulkDeadlineFirst} onChange={e => setBulkDeadlineFirst(e.target.value)} />
+              </Field>
+              <Field label={`②の提出期限（${bulkDeadlineSplitCount + 1}〜${clientDraftsAsc.length}本目）`}>
+                <TextInput type="date" value={bulkDeadlineSecond} onChange={e => setBulkDeadlineSecond(e.target.value)} />
+              </Field>
+            </div>
+            <div className="flex justify-end mt-1">
+              <button type="button" onClick={applyBulkSplitDeadlines} disabled={!bulkDeadlineFirst && !bulkDeadlineSecond} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40" style={{ background: "#16171B" }}>チェック提出期限をまとめて設定</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {list.length === 0 && <p className="text-sm" style={{ color: "#8B897F" }}>下書きはありません。</p>}
 
