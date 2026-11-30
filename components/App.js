@@ -1872,6 +1872,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
             <div className="flex items-center gap-1 flex-wrap mt-0.5">
               <p className="text-[11px] truncate leading-tight" style={{ color: "#8B897F" }}>{reel.editInstructions || "編集指示未入力"}</p>
               <DeadlineBadges reel={reel} />
+              <Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} />
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -1881,7 +1882,6 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
             <ChevronRight size={14} style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
           </div>
         </div>
-        <div className="mt-1"><Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} /></div>
 
         <div className="rounded-lg mt-1 p-1 flex items-center gap-0.5 flex-wrap" style={{ background: "#F4F2EA" }}>
           {[
@@ -3435,11 +3435,21 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
 // 「本登録する」を押すと、正式な動画案件（reels）として動画制作管理に登録される。
 function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setReels, currentUser, onGoReels }) {
   const [clientFilter, setClientFilter] = useState("");
+  // 解約中のクライアントは現在進行する作業がないため、絞り込みの選択肢には出さない
+  const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
   const editors = users.filter(u => (u.roles || []).includes("editor"));
   const shooters = users.filter(u => (u.roles || []).includes("shooter"));
   const directors = users.filter(u => (u.roles || []).includes("director"));
   const snsStaff = users.filter(u => (u.roles || []).includes("sns"));
   const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
+  // 一覧性を優先し、編集指示以外の項目は小さいラベル・小さい入力欄で表示する
+  const miniInputStyle = { ...inputStyle, fontSize: 11, padding: "4px 6px" };
+  const Mini = ({ label, children }) => (
+    <div className="min-w-0">
+      <p className="text-[9px] mb-0.5 truncate" style={{ color: "#A9A79C" }}>{label}</p>
+      {children}
+    </div>
+  );
 
   const list = [...reelDrafts]
     .filter(d => !clientFilter || d.clientId === clientFilter)
@@ -3529,7 +3539,7 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
       <div className="flex flex-wrap items-center gap-2 mb-4">
         <select value={clientFilter} onChange={e => setClientFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 220 }}>
           <option value="">すべてのクライアント</option>
-          {clients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
+          {pickableClients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
         </select>
         <span className="text-xs" style={{ color: "#8B897F" }}>下書き {list.length}件</span>
       </div>
@@ -3599,62 +3609,68 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
           const draftClient = clients.find(c => c.id === d.clientId);
           const creator = users.find(u => u.id === d.createdBy);
           return (
-            <div key={d.id} className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-              <div className="flex items-start justify-between gap-3 mb-2 flex-wrap">
-                <div>
-                  <p className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>{draftClient?.companyName || "クライアント不明"}</p>
-                  <p className="text-[10px] mt-0.5" style={{ color: "#A9A79C" }}>
-                    {d.createdAt ? new Date(d.createdAt).toLocaleString("ja-JP") : ""}{creator ? ` ・ ${creator.name}が保存` : ""}{d.source === "bulk" ? "（一括新規動画登録から）" : d.source === "single" ? "（新規動画登録から）" : ""}
-                  </p>
+            <div key={d.id} className="rounded-xl p-2" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
+              <div className="flex items-start justify-between gap-2 mb-1 flex-wrap">
+                <div className="min-w-0">
+                  <span className="text-[11px] font-semibold" style={{ color: "#D6248A" }}>{draftClient?.companyName || "クライアント不明"}</span>
+                  <span className="text-[9px] ml-1.5" style={{ color: "#A9A79C" }}>
+                    {d.createdAt ? new Date(d.createdAt).toLocaleString("ja-JP") : ""}{creator ? ` ・ ${creator.name}が保存` : ""}{d.source === "bulk" ? "（一括）" : d.source === "single" ? "（新規登録）" : ""}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <ConfirmButton onConfirm={() => remove(d.id)} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#F0A5A5", color: "#A32D2D" }}>削除</ConfirmButton>
-                  <ConfirmButton onConfirm={() => register(d)} disabled={!draftClient || !(d.theme || "").trim()} className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40" style={{ background: "#0E6B57" }}>本登録する</ConfirmButton>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <ConfirmButton onConfirm={() => remove(d.id)} className="text-[10px] font-semibold px-2 py-1 rounded-lg border" style={{ borderColor: "#F0A5A5", color: "#A32D2D" }}>削除</ConfirmButton>
+                  <ConfirmButton onConfirm={() => register(d)} disabled={!draftClient || !(d.theme || "").trim()} className="text-[10px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40" style={{ background: "#0E6B57" }}>本登録する</ConfirmButton>
                 </div>
               </div>
 
-              <Field label="テーマ"><TextInput value={d.theme || ""} onChange={e => update(d.id, { theme: e.target.value })} placeholder="テーマ" /></Field>
-              <Field label="編集指示"><TextArea rows={2} value={d.editInstructions || ""} onChange={e => update(d.id, { editInstructions: e.target.value })} /></Field>
-              <div className="grid sm:grid-cols-2 gap-2">
-                <Field label="参考動画URL"><TextInput value={d.referenceVideoUrl || ""} onChange={e => update(d.id, { referenceVideoUrl: e.target.value })} /></Field>
-                <Field label="担当撮影者">
-                  <select value={d.assignedStaffId || ""} onChange={e => update(d.id, { assignedStaffId: e.target.value })} className={inputCls} style={inputStyle}>
+              <div className="grid sm:grid-cols-12 gap-1.5 items-start">
+                <div className="sm:col-span-4">
+                  <Mini label="テーマ"><TextInput value={d.theme || ""} onChange={e => update(d.id, { theme: e.target.value })} placeholder="テーマ" style={miniInputStyle} /></Mini>
+                </div>
+                <div className="sm:col-span-8">
+                  <Mini label="編集指示"><TextArea rows={2} value={d.editInstructions || ""} onChange={e => update(d.id, { editInstructions: e.target.value })} /></Mini>
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-6 gap-1.5 mt-1.5">
+                <Mini label="参考動画URL"><TextInput value={d.referenceVideoUrl || ""} onChange={e => update(d.id, { referenceVideoUrl: e.target.value })} style={miniInputStyle} /></Mini>
+                <Mini label="担当撮影者">
+                  <select value={d.assignedStaffId || ""} onChange={e => update(d.id, { assignedStaffId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Field>
-                <Field label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} /></Field>
-                <Field label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} /></Field>
-                <Field label="登録日（本登録時の登録日・年月として使用）"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} /></Field>
-                <Field label="①カット担当">
-                  <select value={d.cutEditorId || ""} onChange={e => update(d.id, { cutEditorId: e.target.value })} className={inputCls} style={inputStyle}>
+                </Mini>
+                <Mini label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} style={miniInputStyle} /></Mini>
+                <Mini label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} style={miniInputStyle} /></Mini>
+                <Mini label="登録日"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} style={miniInputStyle} /></Mini>
+                <label className="flex items-center justify-center gap-1 text-[10px] font-semibold px-1.5 py-1 rounded-lg cursor-pointer self-end" style={{ background: d.rush ? "#FCEBEB" : "#F4F2EA", color: d.rush ? "#A32D2D" : "#5F5E5A", border: d.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
+                  <input type="checkbox" checked={!!d.rush} onChange={e => update(d.id, { rush: e.target.checked })} />
+                  🔥 即納
+                </label>
+                <Mini label="①カット担当">
+                  <select value={d.cutEditorId || ""} onChange={e => update(d.id, { cutEditorId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Field>
-                <Field label="②初稿担当">
-                  <select value={d.draftAssigneeId || ""} onChange={e => update(d.id, { draftAssigneeId: e.target.value })} className={inputCls} style={inputStyle}>
+                </Mini>
+                <Mini label="②初稿担当">
+                  <select value={d.draftAssigneeId || ""} onChange={e => update(d.id, { draftAssigneeId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Field>
-                <Field label="③チェック担当">
-                  <select value={d.editorSecondaryId || ""} onChange={e => update(d.id, { editorSecondaryId: e.target.value })} className={inputCls} style={inputStyle}>
+                </Mini>
+                <Mini label="③チェック担当">
+                  <select value={d.editorSecondaryId || ""} onChange={e => update(d.id, { editorSecondaryId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Field>
-                <Field label="④投稿担当">
-                  <select value={d.postAssigneeId || ""} onChange={e => update(d.id, { postAssigneeId: e.target.value })} className={inputCls} style={inputStyle}>
+                </Mini>
+                <Mini label="④投稿担当">
+                  <select value={d.postAssigneeId || ""} onChange={e => update(d.id, { postAssigneeId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Field>
+                </Mini>
               </div>
-              <label className="flex items-center gap-2 text-sm font-semibold px-3 py-2 rounded-lg cursor-pointer mt-2" style={{ background: d.rush ? "#FCEBEB" : "#F4F2EA", color: d.rush ? "#A32D2D" : "#5F5E5A", border: d.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
-                <input type="checkbox" checked={!!d.rush} onChange={e => update(d.id, { rush: e.target.checked })} />
-                🔥 即納案件（納期が短い）
-              </label>
             </div>
           );
         })}
@@ -4894,6 +4910,8 @@ function ResearchPage({ clients, reels, setReels }) {
 }
 
 function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail, onGoClient, section }) {
+  // 解約中のクライアントは現在進行する作業がないため、絞り込みの選択肢には出さない
+  const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
   const showAll = !section;
   const sectionTitle = TASK_SUBSECTIONS.find(s => s.key === section)?.label || "タスク管理";
   const ym = currentYearMonth();
@@ -5061,7 +5079,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
           </select>
           <select value={taskClientFilter} onChange={e => setTaskClientFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 180 }}>
             <option value="">クライアント（全て）</option>
-            {clients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
+            {pickableClients.map(c => <option key={c.id} value={c.id}>{c.companyName}</option>)}
           </select>
           {(taskStaffFilter || taskClientFilter) && (
             <button onClick={() => { setTaskStaffFilter(""); setTaskClientFilter(""); }} className="text-xs font-semibold" style={{ color: "#A32D2D" }}>絞り込みを解除</button>
