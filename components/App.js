@@ -2942,6 +2942,8 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [commonShooterId, setCommonShooterId] = useState("");
   const [commonDeadline, setCommonDeadline] = useState("");
   const [commonInstructions, setCommonInstructions] = useState("");
+  const [commonCutToAI, setCommonCutToAI] = useState(false);
+  const [commonDraftToAI, setCommonDraftToAI] = useState(false);
   const [autoPostCount, setAutoPostCount] = useState(MAX_BULK_REELS);
   const [autoPostFirstDate, setAutoPostFirstDate] = useState("");
   // チェック提出期限は、投稿予定日のように均等配置するのではなく、月に2回だけ締切日を設けて
@@ -2979,8 +2981,20 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const resetAll = () => {
     setRows(Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
     setCommonShooterId(""); setCommonDeadline(""); setCommonInstructions("");
+    setCommonCutToAI(false); setCommonDraftToAI(false);
     setAutoPostCount(MAX_BULK_REELS); setAutoPostFirstDate("");
   };
+
+  // 「月の投稿本数」の選択に合わせて、入力欄の行数そのものを増減させる（例：6本を選べば入力欄は6箇所だけ表示）。
+  // 行を増やす場合は既存の入力内容をそのまま残し、不足分だけ空の行を追加する。減らす場合は末尾の行を取り除く。
+  useEffect(() => {
+    const count = Math.max(1, Math.min(MAX_BULK_REELS, autoPostCount));
+    setRows(prev => {
+      if (prev.length === count) return prev;
+      if (prev.length < count) return [...prev, ...Array.from({ length: count - prev.length }, makeEmptyRow)];
+      return prev.slice(0, count);
+    });
+  }, [autoPostCount]);
 
   // 共通のチェック提出期限・編集指示を、まだ個別入力されていない行だけに反映する
   const applyCommonToEmptyRows = () => {
@@ -2988,6 +3002,16 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
       ...r,
       deadline: r.deadline || commonDeadline,
       editInstructions: r.editInstructions || commonInstructions,
+    })));
+  };
+
+  // ①カット・②初稿をチェックしたものだけ、全行まとめてAI社員に設定する（チェックしていない方は変更しない）
+  const applyCommonAI = () => {
+    if (!commonCutToAI && !commonDraftToAI) return;
+    setRows(prev => prev.map(r => ({
+      ...r,
+      cutToAI: commonCutToAI ? true : r.cutToAI,
+      draftToAI: commonDraftToAI ? true : r.draftToAI,
     })));
   };
 
@@ -3131,6 +3155,17 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
             <InstructionSuggestSelect onPick={text => setCommonInstructions(text)} />
           </Field>
         </div>
+        <div className="flex items-center justify-between flex-wrap gap-2 mt-2">
+          <div className="flex items-center gap-3 flex-wrap">
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: commonCutToAI ? "#0E6B57" : "#5F5E5A" }}>
+              <input type="checkbox" checked={commonCutToAI} onChange={e => setCommonCutToAI(e.target.checked)} /> ①カットをAI社員に（全行）
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: commonDraftToAI ? "#0E6B57" : "#5F5E5A" }}>
+              <input type="checkbox" checked={commonDraftToAI} onChange={e => setCommonDraftToAI(e.target.checked)} /> ②初稿をAI社員に（全行）
+            </label>
+          </div>
+          <button type="button" onClick={applyCommonAI} disabled={!commonCutToAI && !commonDraftToAI} className="text-xs font-semibold px-3 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD" }}>チェックした担当を全行に反映</button>
+        </div>
         <div className="flex justify-end mt-1">
           <button type="button" onClick={applyCommonToEmptyRows} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }}>未入力の行に共通設定を反映</button>
         </div>
@@ -3138,7 +3173,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         <div className="mt-3 pt-3" style={{ borderTop: "1px dashed #DEDACD" }}>
           <p className="text-xs font-bold mb-2" style={{ color: "#5F5E5A" }}>投稿予定日をバランスよく自動設定</p>
           <div className="grid sm:grid-cols-3 gap-3 items-end">
-            <Field label="月の投稿本数">
+            <Field label="月の投稿本数（入力欄の数もこれに合わせて変わります）">
               <select value={autoPostCount} onChange={e => setAutoPostCount(Number(e.target.value))} className={inputCls} style={inputStyle}>
                 {Array.from({ length: MAX_BULK_REELS }, (_, i) => i + 1).map(n => <option key={n} value={n}>{n}本</option>)}
               </select>
@@ -3148,7 +3183,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
             </Field>
             <button type="button" onClick={autoDistributePostDates} disabled={!autoPostFirstDate} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>投稿予定日を自動設定</button>
           </div>
-          <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>例：月4本なら約7日間隔（7日・14日・21日・28日のように）で、1本目から順に投稿予定日欄へ自動入力されます（該当する行の投稿予定日は上書きされ、行が足りない場合は自動で追加されます）。</p>
+          <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>月の投稿本数を選ぶと、下の入力欄もその本数ぶんだけ表示されます（本数を減らすと末尾の行は消えるのでご注意ください）。「投稿予定日を自動設定」を押すと、例えば月4本なら約7日間隔（7日・14日・21日・28日のように）で、1本目から順に投稿予定日欄へ自動入力されます。</p>
         </div>
 
         <div className="mt-3 pt-3" style={{ borderTop: "1px dashed #DEDACD" }}>
@@ -3465,6 +3500,8 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
   // 以下、一括新規動画登録ページと同じ考え方で、絞り込み中のクライアントの下書きをまとめて修正するための機能。
   // 下書きは後から人間が内容を見返して直すことがあるため、一括登録時と同様の一括設定をここでも使えるようにする。
   const [bulkShooterId, setBulkShooterId] = useState("");
+  const [bulkCutToAI, setBulkCutToAI] = useState(false);
+  const [bulkDraftToAI, setBulkDraftToAI] = useState(false);
   const [bulkInstructions, setBulkInstructions] = useState("");
   const [bulkAutoPostCount, setBulkAutoPostCount] = useState(1);
   const [bulkAutoPostFirstDate, setBulkAutoPostFirstDate] = useState("");
@@ -3476,6 +3513,20 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     if (clientDraftsAsc.length === 0) return;
     const ids = new Set(clientDraftsAsc.map(d => d.id));
     setReelDrafts(prev => prev.map(d => ids.has(d.id) ? { ...d, assignedStaffId: bulkShooterId } : d));
+  };
+
+  // ①カット・②初稿をチェックしたものだけ、対象の下書き全件にまとめてAI社員を割り当てる（チェックしていない方は変更しない）
+  const applyBulkAIAssignees = () => {
+    if (clientDraftsAsc.length === 0 || (!bulkCutToAI && !bulkDraftToAI)) return;
+    const ids = new Set(clientDraftsAsc.map(d => d.id));
+    setReelDrafts(prev => prev.map(d => {
+      if (!ids.has(d.id)) return d;
+      return {
+        ...d,
+        cutEditorId: bulkCutToAI ? AI_STAFF_ID : d.cutEditorId,
+        draftAssigneeId: bulkDraftToAI ? AI_STAFF_ID : d.draftAssigneeId,
+      };
+    }));
   };
 
   const applyBulkInstructions = () => {
@@ -3526,7 +3577,6 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     const newReel = { ...emptyReel(client.id, ym), ...rest, createdAt, completedStages: stage };
     setReels(prev => [...prev, newReel]);
     remove(draft.id);
-    if (onGoReels) onGoReels(client.id);
   };
 
   return (
@@ -3556,6 +3606,18 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
               </select>
             </Field>
             <button type="button" onClick={applyBulkShooter} className="text-xs font-semibold px-3 py-2 rounded-lg text-white h-fit" style={{ background: "#16171B" }}>担当撮影者を全件に反映</button>
+          </div>
+
+          <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
+            <div className="flex items-center gap-3 flex-wrap">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: bulkCutToAI ? "#0E6B57" : "#5F5E5A" }}>
+                <input type="checkbox" checked={bulkCutToAI} onChange={e => setBulkCutToAI(e.target.checked)} /> ①カットをAI社員に
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold" style={{ color: bulkDraftToAI ? "#0E6B57" : "#5F5E5A" }}>
+                <input type="checkbox" checked={bulkDraftToAI} onChange={e => setBulkDraftToAI(e.target.checked)} /> ②初稿をAI社員に
+              </label>
+            </div>
+            <button type="button" onClick={applyBulkAIAssignees} disabled={!bulkCutToAI && !bulkDraftToAI} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>チェックした担当を全件に反映</button>
           </div>
 
           <div className="grid sm:grid-cols-3 gap-3 items-end mb-2">
