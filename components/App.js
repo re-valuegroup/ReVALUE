@@ -3493,13 +3493,15 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
   // 一覧性を優先し、編集指示以外の項目は小さいラベル・小さい入力欄で表示する
   const miniInputStyle = { ...inputStyle, fontSize: 11, padding: "4px 6px" };
 
+  // 一括新規動画登録で入力した順（登録順）と同じ並び順になるよう、登録日時の古い方から順に表示する
+  // （以前は新しい順に表示しており、一括登録時に入力した順番と一致していなかったため）。
   const list = [...reelDrafts]
     .filter(d => !clientFilter || d.clientId === clientFilter)
-    .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 
   // 一括設定（下記パネル）用に、保存した順（登録順）に並べたクライアント絞り込み済みの下書き一覧。
-  // 「1本目」「6本目」などの本数指定は、この保存順を基準にする。
-  const clientDraftsAsc = clientFilter ? [...list].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0)) : [];
+  // 「1本目」「6本目」などの本数指定は、この保存順を基準にする（listと同じ並び順なのでそのまま使う）。
+  const clientDraftsAsc = clientFilter ? list : [];
 
   const update = (id, patch) => setReelDrafts(prev => prev.map(d => d.id === id ? { ...d, ...patch } : d));
   const remove = (id) => setReelDrafts(prev => prev.filter(d => d.id !== id));
