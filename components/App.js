@@ -874,6 +874,19 @@ function Field({ label, children }) {
   );
 }
 
+// Fieldよりも省スペースな、小さいラベル＋詰めた余白の入力欄ラッパー（動画下書き一覧など、一覧性を優先したい画面で使う）。
+// コンポーネント関数を使う側の中でその都度定義すると、再レンダリングのたびに別のコンポーネントとして扱われてしまい、
+// 中の入力欄がキー入力のたびに再マウントされてフォーカスが外れる（＝文字が入力できないように見える）不具合の原因になるため、
+// 必ずここ（モジュールのトップレベル）で定義し、同じ関数を使い回す。
+function MiniField({ label, children }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[9px] mb-0.5 truncate" style={{ color: "#A9A79C" }}>{label}</p>
+      {children}
+    </div>
+  );
+}
+
 // A4 PDF出力用のコンテンツをdocument.body直下に描画する（アプリ本体のDOMツリーの外に出すことで、
 // 印刷時に「アプリ本体を非表示」「この中身だけ表示」を単純なCSSで安全に切り替えられるようにする。
 // こうしないと、印刷対象以外の要素をvisibility:hiddenで隠しても元のレイアウトの高さ分だけ余分な
@@ -3479,12 +3492,6 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
   const cutDraftAssigneeOptions = [...editors, { id: AI_STAFF_ID, name: "AI社員" }];
   // 一覧性を優先し、編集指示以外の項目は小さいラベル・小さい入力欄で表示する
   const miniInputStyle = { ...inputStyle, fontSize: 11, padding: "4px 6px" };
-  const Mini = ({ label, children }) => (
-    <div className="min-w-0">
-      <p className="text-[9px] mb-0.5 truncate" style={{ color: "#A9A79C" }}>{label}</p>
-      {children}
-    </div>
-  );
 
   const list = [...reelDrafts]
     .filter(d => !clientFilter || d.clientId === clientFilter)
@@ -3687,51 +3694,51 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
 
               <div className="grid sm:grid-cols-12 gap-1.5 items-start">
                 <div className="sm:col-span-4">
-                  <Mini label="テーマ"><TextInput value={d.theme || ""} onChange={e => update(d.id, { theme: e.target.value })} placeholder="テーマ" style={miniInputStyle} /></Mini>
+                  <MiniField label="テーマ"><TextInput value={d.theme || ""} onChange={e => update(d.id, { theme: e.target.value })} placeholder="テーマ" style={miniInputStyle} /></MiniField>
                 </div>
                 <div className="sm:col-span-8">
-                  <Mini label="編集指示"><TextArea rows={2} value={d.editInstructions || ""} onChange={e => update(d.id, { editInstructions: e.target.value })} /></Mini>
+                  <MiniField label="編集指示"><TextArea rows={2} value={d.editInstructions || ""} onChange={e => update(d.id, { editInstructions: e.target.value })} /></MiniField>
                 </div>
               </div>
               <div className="grid sm:grid-cols-6 gap-1.5 mt-1.5">
-                <Mini label="参考動画URL"><TextInput value={d.referenceVideoUrl || ""} onChange={e => update(d.id, { referenceVideoUrl: e.target.value })} style={miniInputStyle} /></Mini>
-                <Mini label="担当撮影者">
+                <MiniField label="参考動画URL"><TextInput value={d.referenceVideoUrl || ""} onChange={e => update(d.id, { referenceVideoUrl: e.target.value })} style={miniInputStyle} /></MiniField>
+                <MiniField label="担当撮影者">
                   <select value={d.assignedStaffId || ""} onChange={e => update(d.id, { assignedStaffId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {shooters.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Mini>
-                <Mini label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} style={miniInputStyle} /></Mini>
-                <Mini label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} style={miniInputStyle} /></Mini>
-                <Mini label="登録日"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} style={miniInputStyle} /></Mini>
+                </MiniField>
+                <MiniField label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} style={miniInputStyle} /></MiniField>
+                <MiniField label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} style={miniInputStyle} /></MiniField>
+                <MiniField label="登録日"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} style={miniInputStyle} /></MiniField>
                 <label className="flex items-center justify-center gap-1 text-[10px] font-semibold px-1.5 py-1 rounded-lg cursor-pointer self-end" style={{ background: d.rush ? "#FCEBEB" : "#F4F2EA", color: d.rush ? "#A32D2D" : "#5F5E5A", border: d.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
                   <input type="checkbox" checked={!!d.rush} onChange={e => update(d.id, { rush: e.target.checked })} />
                   🔥 即納
                 </label>
-                <Mini label="①カット担当">
+                <MiniField label="①カット担当">
                   <select value={d.cutEditorId || ""} onChange={e => update(d.id, { cutEditorId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Mini>
-                <Mini label="②初稿担当">
+                </MiniField>
+                <MiniField label="②初稿担当">
                   <select value={d.draftAssigneeId || ""} onChange={e => update(d.id, { draftAssigneeId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {cutDraftAssigneeOptions.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Mini>
-                <Mini label="③チェック担当">
+                </MiniField>
+                <MiniField label="③チェック担当">
                   <select value={d.editorSecondaryId || ""} onChange={e => update(d.id, { editorSecondaryId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {directors.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Mini>
-                <Mini label="④投稿担当">
+                </MiniField>
+                <MiniField label="④投稿担当">
                   <select value={d.postAssigneeId || ""} onChange={e => update(d.id, { postAssigneeId: e.target.value })} className={inputCls} style={miniInputStyle}>
                     <option value="">未割り当て</option>
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
-                </Mini>
+                </MiniField>
               </div>
             </div>
           );
@@ -7391,6 +7398,13 @@ function AppInner() {
   };
 
   const prevIds = useRef({ clients: new Set(), reels: new Set(), users: new Set(), finance: new Set(), payRates: new Set(), shootLogs: new Set(), directorLogs: new Set(), editorLogs: new Set(), snsLogs: new Set(), manualProjectLogs: new Set(), notificationSettings: new Set(), boardPosts: new Set(), calendarEvents: new Set(), reelDrafts: new Set() });
+  // 各テーブルの「前回送信した時点の行オブジェクト」をid（またはidKey）ごとに保持しておき、実際に中身が変わった行だけを
+  // 送信対象にする。例えばshoot_logs等は「統括管理者、または本人（staff_id一致）」しか書き込めないRLSになっているため、
+  // 変更していない他人の行まで含めて丸ごと送り直してしまうと、そのRLSに弾かれて自分の変更分まで保存できなくなってしまう
+  // （スタッフが自分の実績を入力しても保存できない不具合の原因）。state更新は基本的にprev.map(x => 対象 ? {...x, ...patch} : x)
+  // の形で、変更していない行は同じオブジェクト参照のまま返される実装になっているため、参照が変わっていない＝中身も
+  // 変わっていない行として扱ってよい。
+  const prevRows = useRef({ clients: new Map(), reels: new Map(), users: new Map(), finance: new Map(), payRates: new Map(), shootLogs: new Map(), directorLogs: new Map(), editorLogs: new Map(), snsLogs: new Map(), manualProjectLogs: new Map(), notificationSettings: new Map(), boardPosts: new Map(), calendarEvents: new Map(), reelDrafts: new Map() });
 
   // 認証セッションの監視
   useEffect(() => {
@@ -7441,6 +7455,22 @@ function AppInner() {
         calendarEvents: new Set(ev.map(x => x.id)),
         reelDrafts: new Set(rd.map(x => x.id)),
       };
+      prevRows.current = {
+        clients: new Map(c.map(x => [x.id, x])),
+        reels: new Map(normalizedReels.map(x => [x.id, x])),
+        users: new Map(u.map(x => [x.id, x])),
+        finance: new Map(f.map(x => [x.clientId, x])),
+        payRates: new Map(pr.map(x => [x.yearMonth, x])),
+        shootLogs: new Map(sl.map(x => [x.id, x])),
+        directorLogs: new Map(dl.map(x => [x.id, x])),
+        editorLogs: new Map(el.map(x => [x.id, x])),
+        snsLogs: new Map(sn.map(x => [x.id, x])),
+        manualProjectLogs: new Map(mp.map(x => [x.id, x])),
+        notificationSettings: new Map(ns.map(x => [x.id, x])),
+        boardPosts: new Map(b.map(x => [x.id, x])),
+        calendarEvents: new Map(ev.map(x => [x.id, x])),
+        reelDrafts: new Map(rd.map(x => [x.id, x])),
+      };
       const me = u.find(x => x.authUserId === session?.user?.id);
       setCurrentUser(me || null);
       setDataLoaded(true);
@@ -7481,12 +7511,16 @@ function AppInner() {
       if (!dataLoaded) return;
       const currentIdSet = new Set(rows.map(r => r[idKey]));
       const prevIdSet = prevIds.current[table] || new Set();
+      const prevRowMap = prevRows.current[table] || new Map();
+      // 実際に追加・変更された行（＝前回送信時と同じオブジェクト参照ではない行）だけを送信対象にする。
+      // 変更していない行まで含めて送ると、本人以外は書き込めないテーブルで他人の行がRLSに弾かれ、保存全体が失敗してしまう。
+      const changedRows = rows.filter(r => prevRowMap.get(r[idKey]) !== r);
       try {
         try {
-          await attemptSync(rows, currentIdSet, prevIdSet);
+          await attemptSync(changedRows, currentIdSet, prevIdSet);
         } catch (firstErr) {
           await sleep(1200);
-          await attemptSync(rows, currentIdSet, prevIdSet);
+          await attemptSync(changedRows, currentIdSet, prevIdSet);
         }
         setSyncError("");
       } catch (e) {
@@ -7494,6 +7528,7 @@ function AppInner() {
         setSyncError(`保存に失敗しました（${table}）。もう一度お試しいただくか、通信状況をご確認ください。詳細: ${e?.message || String(e)}`);
       }
       prevIds.current[table] = currentIdSet;
+      prevRows.current[table] = new Map(rows.map(r => [r[idKey], r]));
     };
   };
   const syncClients = useCallback(makeSync("clients", "id", "id"), [dataLoaded]);
