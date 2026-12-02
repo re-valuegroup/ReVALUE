@@ -3090,9 +3090,12 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
     resetAll();
   };
 
-  // テーマ以外の項目だけ入力済みの行も含めて、何かしら入力がある行を「下書き保存」の対象にする
-  // （下書きは後から人間が見返して仕上げるためのものなので、テーマ未入力でも保存できるようにする）
-  const isRowFilled = (r) => !!(r.theme.trim() || r.editInstructions.trim() || r.referenceVideoUrl.trim() || r.deadline || r.postPlanDate || r.rush || r.cutToAI || r.draftToAI);
+  // 「本登録する」にはテーマが必須（register()参照）なので、テーマ未入力の行は下書きとして保存しても後で使えない。
+  // 以前はテーマ以外に何か入力があれば保存対象にしていたが、チェック提出期限・投稿予定日・編集指示テンプレートの
+  // 「共通設定」はテーマが空の行にもまとめて反映されてしまうため、本当は何も入力していない行まで「入力あり」と
+  // 判定され、中身のない下書きが大量に保存されてしまう不具合があった。そのため、テーマが入力されている行だけを
+  // 「下書き保存」の対象にする。
+  const isRowFilled = (r) => !!r.theme.trim();
   const draftableRows = rows.filter(isRowFilled);
 
   const saveDrafts = () => {
