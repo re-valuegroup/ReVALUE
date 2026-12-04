@@ -38,6 +38,8 @@ const TASK_SUBSECTIONS = [
   { key: "cut", label: "①カット待ち" },
   { key: "draft", label: "②初稿待ち" },
   { key: "check", label: "③チェック待ち" },
+  { key: "draftincomplete", label: "初稿未完成一覧" },
+  { key: "needcheck", label: "要チェック一覧" },
   { key: "clientcheck", label: "クライアントの確認待ち" },
   { key: "post", label: "④投稿待ち" },
   { key: "posted", label: "投稿完了一覧（直近1ヶ月）" },
@@ -2120,7 +2122,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 <div className="flex justify-end mt-1">
                   {reel.completedStages < 2 ? (
                     <button
-                      onClick={() => update({ completedStages: Math.max(reel.completedStages, 2) })}
+                      onClick={() => update({ completedStages: Math.max(reel.completedStages, 2), editInstructions: draft.editInstructions })}
                       disabled={!draft.editInstructions?.trim()}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40"
                       style={{ background: "#D6248A" }}
@@ -4633,7 +4635,7 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
                             className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full flex items-center gap-0.5"
                             style={tone}
                           >
-                            {t.done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : "：募集中"}
+                            {t.done ? <CircleCheck size={10} /> : <Circle size={10} />} {t.label}{person ? `：${person.name}` : (t.label === "③チェック" && !r.draftDone) ? "：初稿が未完成" : "：募集中"}
                           </button>
                           {i < rows.length - 1 && <span style={{ color: "#C4A876", fontSize: 9 }}>→</span>}
                         </React.Fragment>
@@ -5032,6 +5034,10 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const checkWaitList = activeReels.filter(r => r.cutDone && r.draftDone && !r.checkSubmitted && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
 
+  // 初稿未完成一覧：②初稿がまだ完了していない動画（①カットが終わっているかどうかは問わない）
+  const draftIncompleteList = activeReels.filter(r => !r.draftDone && reelMatchesTaskFilter(r))
+    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
+
   // クライアントの確認待ち：③チェックは完了したが、クライアントの確認がまだの動画
   const clientCheckWaitList = reels.filter(r => r.checkSubmitted && !r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
@@ -5292,8 +5298,33 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         </TaskCard>
         )}
 
+        {section === "draftincomplete" && (
+        <TaskCard title="初稿未完成一覧" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
+          {draftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>初稿が未完成の動画はありません。</p>}
+          {draftIncompleteList.map(r => {
+            const c = clients.find(x => x.id === r.clientId);
+            return (
+              <button key={r.id} onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left text-xs p-2.5 rounded-lg hover:bg-black/5" style={{ background: "#FAF8F3" }}>
+                <p className="font-semibold">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
+                <div className="flex items-center gap-1.5 my-0.5 flex-wrap">
+                  <DeadlineBadges reel={r} />
+                  <Badge tone={r.cutDone ? "teal" : "amber"}>①カット：{r.cutDone ? "完了" : "未完了"}</Badge>
+                </div>
+                <p style={{ color: "#8B897F" }}>②初稿担当：{users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}</p>
+              </button>
+            );
+          })}
+        </TaskCard>
+        )}
+
         {(showAll || section === "check") && (
         <TaskCard title="③チェック待ち" icon={ClipboardList} tone="#0E90B8" count={checkWaitList.length}>
+          {simpleList(checkWaitList, r => `担当：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}`)}
+        </TaskCard>
+        )}
+
+        {section === "needcheck" && (
+        <TaskCard title="要チェック一覧" icon={ClipboardList} tone="#0E90B8" count={checkWaitList.length}>
           {simpleList(checkWaitList, r => `担当：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}`)}
         </TaskCard>
         )}
@@ -5307,7 +5338,10 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
             return (
               <div key={r.id} className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#FAF8F3" }}>
                 <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left flex items-center gap-1.5 min-w-0 flex-1">
-                  <span className="font-semibold text-xs truncate">{c?.companyName} ・ {r.theme || "テーマ未設定"}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate" style={{ fontSize: 9, color: "#A9A79C" }}>{c?.companyName}</span>
+                    <span className="block font-semibold text-xs truncate">{r.theme || "テーマ未設定"}</span>
+                  </span>
                   {r.finalVideoUrl && (
                     <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
                       <Link2 size={10} /> 完成動画
@@ -5338,7 +5372,10 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
             return (
               <div key={r.id} className="rounded-lg px-2.5 py-1.5" style={{ background: "#FAF8F3" }}>
                 <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left flex items-center gap-1.5 flex-wrap">
-                  <span className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</span>
+                  <span className="min-w-0">
+                    <span className="block truncate" style={{ fontSize: 9, color: "#A9A79C" }}>{c?.companyName}</span>
+                    <span className="block font-semibold text-xs">{r.theme || "テーマ未設定"}</span>
+                  </span>
                   <span style={{ color: "#A9A79C", fontSize: 10 }}>{roleSummary(r)}</span>
                 </button>
                 <div className="flex items-center gap-1.5 flex-wrap mt-1">
@@ -7636,6 +7673,16 @@ function AppInner() {
     }
   };
 
+  // 左メニューの「初稿未完成一覧」「要チェック一覧」に表示する件数バッジ
+  const draftIncompleteCount = useMemo(
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.draftDone).length,
+    [reels]
+  );
+  const needCheckCount = useMemo(
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted).length,
+    [reels]
+  );
+
   const navItems = useMemo(() => {
     const base = [
       { key: "dashboard", label: "ダッシュボード", icon: LayoutDashboard, roles: ["admin", "editor", "shooter", "designer"] },
@@ -7643,6 +7690,8 @@ function AppInner() {
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"] },
+      { key: "reeldraftincomplete", label: "初稿未完成一覧", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
+      { key: "needcheck", label: "要チェック一覧", icon: ClipboardList, roles: ["admin", "editor", "shooter", "designer"], count: needCheckCount },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
@@ -7653,7 +7702,7 @@ function AppInner() {
       { key: "users", label: "メンバー管理", icon: UserCog, roles: ["admin"] },
     ];
     return base.filter(i => !currentUser || i.roles.some(r => (currentUser.roles || []).includes(r)));
-  }, [currentUser]);
+  }, [currentUser, draftIncompleteCount, needCheckCount]);
 
   if (!authChecked) {
     return <div className="min-h-screen flex items-center justify-center" style={{ background: "#16171B" }}><Loader2 className="animate-spin" color="#fff" /></div>;
@@ -7694,6 +7743,8 @@ function AppInner() {
       case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "reeldrafts": return <ReelDraftsPage clients={clients} users={activeUsers} reelDrafts={reelDrafts} setReelDrafts={setReelDrafts} reels={reels} setReels={setReels} currentUser={currentUser} onGoReels={goReels} />;
+      case "reeldraftincomplete": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="draftincomplete" />;
+      case "needcheck": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="needcheck" />;
       case "clientcheckwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="clientcheck" />;
       case "postwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="post" />;
       case "research": return <ResearchPage clients={clients} reels={reels} setReels={setReels} />;
@@ -7798,6 +7849,14 @@ function AppInner() {
                   className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition ${sidebarCollapsed ? "justify-center" : ""}`}
                   style={{ background: page === item.key ? "#D6248A" : "transparent", color: page === item.key ? "#fff" : "#B9B7AD" }}>
                   <item.icon size={17} /> {!sidebarCollapsed && item.label}
+                  {!sidebarCollapsed && typeof item.count === "number" && item.count > 0 && (
+                    <span
+                      className="ml-auto text-[10px] font-bold rounded-full px-1.5 py-0.5 text-center shrink-0"
+                      style={{ background: page === item.key ? "rgba(255,255,255,0.25)" : "#3A3B42", color: "#fff", minWidth: 18 }}
+                    >
+                      {item.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
