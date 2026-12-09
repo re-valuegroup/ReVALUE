@@ -39,7 +39,7 @@ const TASK_SUBSECTIONS = [
   { key: "draft", label: "②初稿待ち" },
   { key: "check", label: "③チェック待ち" },
   { key: "cutincomplete", label: "①カット未完成一覧" },
-  { key: "cutting", label: "カット編集中" },
+  { key: "cutting", label: "カット編集中一覧" },
   { key: "draftincomplete", label: "②初稿未完成一覧（カット済み）" },
   { key: "editing", label: "初稿編集中一覧" },
   { key: "needcheck", label: "③要チェック一覧" },
@@ -4963,24 +4963,17 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   // 要チェック一覧：③チェックの担当者がまだ決まっていない動画のみ（担当を決めたらチェック中一覧に移動する）
   const checkUnassignedList = checkWaitList.filter(r => !r.editorSecondaryId);
 
-  // ①カット未完成一覧：①カットがまだ完了していない動画
-  const cutIncompleteList = activeReels.filter(r => !r.cutDone && reelMatchesTaskFilter(r))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-  // 初稿未完成一覧（カット済み）：①カットは完了しているが、②初稿がまだ完了していない動画
-  const draftIncompleteList = activeReels.filter(r => r.cutDone && !r.draftDone && reelMatchesTaskFilter(r))
-    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-  // いずれの一覧も、現在手が空いている工程（①カットが未完了なら①カット、完了済みなら②初稿）の担当が
-  // AI社員か編集者かで分けて表示する（登録時の「AI社員に任せる」チェックがそのままここに反映される）
-  const draftIncompletePendingRole = (r) => (r.cutDone ? r.draftAssigneeId : r.cutEditorId);
-  const aiCutIncompleteList = cutIncompleteList.filter(r => draftIncompletePendingRole(r) === AI_STAFF_ID);
-  const editorCutIncompleteList = cutIncompleteList.filter(r => draftIncompletePendingRole(r) !== AI_STAFF_ID);
-  const aiDraftIncompleteList = draftIncompleteList.filter(r => draftIncompletePendingRole(r) === AI_STAFF_ID);
-  const editorDraftIncompleteList = draftIncompleteList.filter(r => draftIncompletePendingRole(r) !== AI_STAFF_ID);
+  // ①カット未完成一覧：①カットがまだ完了していない動画のうち、担当者（動画登録時点の指定も含む）がまだ決まっていないもの
+  // （①カット担当がすでに指定されている場合はカット編集中一覧にのみ表示する）
+  const cutIncompleteList = cutWaitList.filter(r => !r.cutEditorId);
+  // ②初稿未完成一覧（カット済み）：①カットは完了しているが②初稿がまだ完了していない動画のうち、担当者（動画登録時点の指定も含む）がまだ決まっていないもの
+  // （②初稿担当がすでに指定されている場合は初稿編集中一覧にのみ表示する）
+  const draftIncompleteList = draftWaitList.filter(r => !r.draftAssigneeId);
 
-  // カット編集中：①カットの作業中（担当者が割当済みで、実際にカット作業が進んでいる）動画
-  const cuttingList = cutIncompleteList.filter(r => r.cutEditorId);
+  // カット編集中一覧：①カットの作業中（動画登録時点の指定も含め、担当者が割当済みで実際にカット作業が進んでいる）動画
+  const cuttingList = cutWaitList.filter(r => r.cutEditorId);
 
-  // ②初稿編集中一覧：②初稿の作業中（①カットは完了・担当者も割当済みで、実際に編集が進んでいる）動画
+  // 初稿編集中一覧：②初稿の作業中（①カットは完了・動画登録時点の指定も含め担当者も割当済みで、実際に編集が進んでいる）動画
   const editingList = draftWaitList.filter(r => r.draftAssigneeId);
 
   // クライアントの確認待ち：③チェックは完了したが、クライアントの確認がまだの動画
@@ -5289,47 +5282,25 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
 
         {section === "cutincomplete" && (
         <TaskCard title="①カット未完成一覧" icon={Scissors} tone="#0E90B8" count={cutIncompleteList.length}>
-          {cutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>カットが未完成の動画はありません。</p>}
-          {cutIncompleteList.length > 0 && (
-            <>
-              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#96185E", background: "#FBE4F1" }}>編集者が担当（{editorCutIncompleteList.length}件）</p>
-              <div className="space-y-2 mb-3">
-                {editorCutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
-                {editorCutIncompleteList.map(r => renderDraftIncompleteItem(r))}
-              </div>
-              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#6B3FA0", background: "#F1E9FB" }}>AI社員が担当（{aiCutIncompleteList.length}件）</p>
-              <div className="space-y-2">
-                {aiCutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
-                {aiCutIncompleteList.map(r => renderDraftIncompleteItem(r))}
-              </div>
-            </>
-          )}
+          {cutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>担当者の指定が必要な動画はありません。</p>}
+          <div className="space-y-2">
+            {cutIncompleteList.map(r => renderDraftIncompleteItem(r))}
+          </div>
         </TaskCard>
         )}
 
         {section === "cutting" && (
-        <TaskCard title="カット編集中" icon={Scissors} tone="#0E90B8" count={cuttingList.length}>
+        <TaskCard title="カット編集中一覧" icon={Scissors} tone="#0E90B8" count={cuttingList.length}>
           {simpleList(cuttingList, r => `担当：${users.find(u => u.id === r.cutEditorId)?.name || (r.cutEditorId === AI_STAFF_ID ? "AI社員" : "未割当")}　｜　${reelCheckCategoryLabel(r)}`)}
         </TaskCard>
         )}
 
         {section === "draftincomplete" && (
         <TaskCard title="②初稿未完成一覧（カット済み）" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
-          {draftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>初稿が未完成の動画はありません。</p>}
-          {draftIncompleteList.length > 0 && (
-            <>
-              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#96185E", background: "#FBE4F1" }}>編集者が担当（{editorDraftIncompleteList.length}件）</p>
-              <div className="space-y-2 mb-3">
-                {editorDraftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
-                {editorDraftIncompleteList.map(r => renderDraftIncompleteItem(r))}
-              </div>
-              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#6B3FA0", background: "#F1E9FB" }}>AI社員が担当（{aiDraftIncompleteList.length}件）</p>
-              <div className="space-y-2">
-                {aiDraftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
-                {aiDraftIncompleteList.map(r => renderDraftIncompleteItem(r))}
-              </div>
-            </>
-          )}
+          {draftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>担当者の指定が必要な動画はありません。</p>}
+          <div className="space-y-2">
+            {draftIncompleteList.map(r => renderDraftIncompleteItem(r))}
+          </div>
         </TaskCard>
         )}
 
@@ -7722,18 +7693,18 @@ function AppInner() {
 
   // 左メニューの「①カット未完成一覧」「②初稿未完成一覧（カット済み）」「③要チェック一覧」に表示する件数バッジ
   const cutIncompleteCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && !r.cutEditorId).length,
     [reels]
   );
   const draftIncompleteCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone && !r.draftAssigneeId).length,
     [reels]
   );
   const needCheckCount = useMemo(
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted && !r.editorSecondaryId).length,
     [reels]
   );
-  // 左メニューの「カット編集中」「初稿編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
+  // 左メニューの「カット編集中一覧」「初稿編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
   const cuttingCount = useMemo(
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && r.cutEditorId).length,
     [reels]
@@ -7765,7 +7736,7 @@ function AppInner() {
       { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"], count: reelDraftsCount },
       { key: "reelcutincomplete", label: "①カット未完成一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cutIncompleteCount },
-      { key: "cutting", label: "カット編集中", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cuttingCount },
+      { key: "cutting", label: "カット編集中一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cuttingCount },
       { key: "reeldraftincomplete", label: "②初稿未完成一覧", subLabel: "（カット済み）", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
       { key: "editing", label: "初稿編集中一覧", icon: Pencil, roles: ["admin", "editor", "shooter", "designer"], count: editingCount },
       { key: "needcheck", label: "③要チェック一覧", icon: ClipboardList, roles: ["admin", "editor", "shooter", "designer"], count: needCheckCount },
