@@ -78,12 +78,41 @@ function shootMonthFromSchedule(reel, staffId, calendarEvents) {
 // roleGetter(reel): その工程の担当者IDを返す関数 / test(reel): その工程が完了しているかどうか
 // monthOf(reel, calendarEvents): その工程の実績を計上する年月（スケジュールの着手・完了日が基準。無ければ実際の完了日→登録年月）
 // rateKey: payRatesの中の対応する単価項目（nullなら単価計算の対象外・件数のみ集計）
+// 動画のタイプ区分：定型／クリエイティブ。クリエイティブはさらに尺（秒数）に応じてA/B/Cに分かれるが、
+// この判定は動画登録時点ではまだできないため、③チェックが完了した時点でディレクターが書き出し済みの動画を
+// 確認し、尺区分（A/B/C）を判定・設定する運用とする（判定するまでは定型と同じ単価を既定値として扱う）。
+const VIDEO_FORMAT_OPTIONS = [
+  { key: "fixed", label: "定型" },
+  { key: "creative", label: "クリエイティブ" },
+];
+const CREATIVE_TIER_OPTIONS = [
+  { key: "A", label: "Aクリエイティブ（〜25秒）" },
+  { key: "B", label: "Bクリエイティブ（〜45秒）" },
+  { key: "C", label: "Cクリエイティブ（〜60秒）" },
+];
+// ③チェックの単価は、定型／Aクリエイティブ／Bクリエイティブ／Cクリエイティブの4パターンで別々に設定できるようにする
+// （経理管理の報酬単価設定ページでそれぞれ設定）。クリエイティブでも尺区分が未判定の間は、ひとまず定型の単価を適用する。
+function checkRateKeyForReel(r) {
+  if ((r.videoFormat || "fixed") === "creative" && r.creativeTier) return "checkRate" + r.creativeTier;
+  return "checkRate";
+}
+// スタッフ実績・報酬単価設定の一覧で、③チェックの行がどの区分（定型／A/B/Cクリエイティブ）の単価が適用されているかを表示するためのラベル
+function reelCheckCategoryLabel(r) {
+  if ((r.videoFormat || "fixed") !== "creative") return "定型";
+  if (!r.creativeTier) return "クリエイティブ（尺区分未判定）";
+  return CREATIVE_TIER_OPTIONS.find(t => t.key === r.creativeTier)?.label || `${r.creativeTier}クリエイティブ`;
+}
 const STAFF_TASK_STAGES = [
   { key: "cut", label: "①カット", rateKey: "cutRate", projectRateKey: "cutUnitPay", roleGetter: r => r.cutEditorId || "", test: r => !!r.cutDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "cut", calendarEvents) },
   { key: "draft", label: "②初稿", rateKey: "draftRate", projectRateKey: "draftUnitPay", roleGetter: r => r.draftAssigneeId || "", test: r => !!r.draftDone, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "draft", calendarEvents) },
-  { key: "check", label: "③チェック", rateKey: "checkRate", projectRateKey: "checkUnitPay", roleGetter: r => r.editorSecondaryId || "", test: r => !!r.checkSubmitted, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "check", calendarEvents) },
+  { key: "check", label: "③チェック", rateKey: checkRateKeyForReel, projectRateKey: "checkUnitPay", roleGetter: r => r.editorSecondaryId || "", test: r => !!r.checkSubmitted, monthOf: (r, calendarEvents) => stageMonthFromSchedule(r, "check", calendarEvents) },
   { key: "post", label: "④投稿", rateKey: "postRate", roleGetter: r => r.postAssigneeId || "", test: r => r.completedStages >= 5, monthOf: (r) => (r.postedDate ? r.postedDate.slice(0, 7) : (r.yearMonth || "")) },
 ];
+// stage.rateKey は通常は固定の文字列だが、③チェックのように案件の内容（定型／クリエイティブA/B/C）によって
+// 参照すべき単価項目が変わる場合は関数にしているため、どちらであっても実際のキー名を取り出せるようにする
+function resolveStageRateKey(stage, r) {
+  return typeof stage.rateKey === "function" ? stage.rateKey(r) : stage.rateKey;
+}
 // 経理管理を担当区分（ディレクター／動画編集者／撮影者／SNS運用担当）ごとのタブに分けるための、区分別の対象工程一覧
 // ・動画編集者：①②のみ（③チェックの実績は編集者の項目には計上しない）
 // ・ディレクター：③チェックのみ
@@ -98,7 +127,7 @@ const PAID_SNS_STAGES = [];
 const emptyPayRate = (ym) => ({
   yearMonth: ym,
   cutRate: "", draftRate: "",
-  checkRate: "", directorHourlyRate: "",
+  checkRate: "", checkRateA: "", checkRateB: "", checkRateC: "", directorHourlyRate: "",
   shootRate: "", shootProjectRate: "",
   postRate: "",
 });
@@ -152,12 +181,14 @@ function computeStaffSummaries(reels, clients, users, rate, stagesToShow, staffF
       // 未入力の場合はその月に設定された単価をそのまま使う（動画編集①②のみ案件別の単価指定に対応）
       const projectRaw = stage.projectRateKey ? r[stage.projectRateKey] : "";
       const hasProjectOverride = projectRaw !== undefined && projectRaw !== null && String(projectRaw).trim() !== "";
-      const amount = hasProjectOverride ? (parseFloat(projectRaw) || 0) : (stage.rateKey ? (parseFloat(rate[stage.rateKey]) || 0) : 0);
+      const resolvedRateKey = resolveStageRateKey(stage, r);
+      const amount = hasProjectOverride ? (parseFloat(projectRaw) || 0) : (resolvedRateKey ? (parseFloat(rate[resolvedRateKey]) || 0) : 0);
       summary.byStage[stage.key].count += 1;
       summary.byStage[stage.key].amount += amount;
       summary.byStage[stage.key].items.push({
         reelId: r.id, stageKey: stage.key, projectRateKey: stage.projectRateKey || null, clientId: r.clientId || "",
-        client: c?.companyName || "（クライアント不明）", theme: r.theme || "テーマ未設定", stageLabel: stage.label,
+        client: c?.companyName || "（クライアント不明）", theme: r.theme || "テーマ未設定",
+        stageLabel: stage.key === "check" ? `${stage.label}（${reelCheckCategoryLabel(r)}）` : stage.label,
         amount, unitPayRaw: hasProjectOverride ? String(projectRaw) : "", hasOverride: hasProjectOverride,
       });
       summary.totalAmount += amount;
@@ -185,12 +216,14 @@ function buildRateSettingItems(reels, clients, users, payRates) {
       const u = users.find(x => x.id === staffId);
       const raw = r[stage.projectRateKey];
       const hasOverride = raw !== undefined && raw !== null && String(raw).trim() !== "";
+      const resolvedRateKey = resolveStageRateKey(stage, r);
       items.push({
         reelId: r.id, yearMonth: ym, stageKey: stage.key, projectRateKey: stage.projectRateKey, clientId: r.clientId || "",
-        client: c?.companyName || "（クライアント不明）", theme: r.theme || "テーマ未設定", stageLabel: stage.label,
+        client: c?.companyName || "（クライアント不明）", theme: r.theme || "テーマ未設定",
+        stageLabel: stage.key === "check" ? `${stage.label}（${reelCheckCategoryLabel(r)}）` : stage.label,
         userId: staffId, userName: u ? u.name : "未アサイン",
         unitPayRaw: hasOverride ? String(raw) : "",
-        amount: hasOverride ? (parseFloat(raw) || 0) : (parseFloat(rate[stage.rateKey]) || 0),
+        amount: hasOverride ? (parseFloat(raw) || 0) : (parseFloat(rate[resolvedRateKey]) || 0),
         done,
       });
     });
@@ -476,7 +509,8 @@ function mapVoiceFieldsToReelPatch(fields, { shooters, editors }) {
 const canToggleCutDone = (reel) => !!reel.cutEditorId;
 const canToggleDraftDone = (reel) => !!reel.draftAssigneeId && !!reel.cutDone;
 // ③チェックを合格にできるのは、①カット・②初稿がどちらも完了している場合のみ
-const canSubmitCheck = (reel) => !!reel.cutDone && !!reel.draftDone && !!reel.editorSecondaryId;
+// クリエイティブの場合は、③チェック完了時点でディレクターが尺区分（A/B/C）を判定・設定済みであることを提出条件に加える
+const canSubmitCheck = (reel) => !!reel.cutDone && !!reel.draftDone && !!reel.editorSecondaryId && ((reel.videoFormat || "fixed") !== "creative" || !!reel.creativeTier);
 
 // カレンダーの投稿予定表示用：どの工程まで進んでいるかを判定し、色とラベルを返す
 const POST_DEADLINE_STAGES = [
@@ -630,6 +664,8 @@ const emptyReel = (clientId, ym) => ({
   assignedStaffId: "", shootUnitPay: "",
   cutUnitPay: "", draftUnitPay: "", checkUnitPay: "",
   rush: false,
+  // 動画タイプ：定型／クリエイティブ（登録時点で設定）。クリエイティブの尺区分（A/B/C）は③チェック完了時にディレクターが設定する
+  videoFormat: "fixed", creativeTier: "",
   cutEditorId: "", draftAssigneeId: "", editorSecondaryId: "",
   cutDone: false, draftDone: false,
   editStartDate: "", editEndDate: "", deadline: "", postPlanDate: "",
@@ -654,6 +690,7 @@ function duplicateReel(reel, clientId, ym) {
     assignedStaffId: reel.assignedStaffId,
     theme: reel.theme, script: reel.script, editInstructions: reel.editInstructions, driveUrl: "",
     memo: reel.memo,
+    videoFormat: reel.videoFormat || "fixed",
   };
 }
 
@@ -1849,7 +1886,11 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
       return;
     }
     if (!canSubmitCheck(reel)) {
-      setCheckSubmitError(!reel.editorSecondaryId ? "チェック担当者が指定されていません" : "①カット・②初稿が完了してから提出してください");
+      setCheckSubmitError(
+        !reel.editorSecondaryId ? "チェック担当者が指定されていません"
+        : ((reel.videoFormat || "fixed") === "creative" && !reel.creativeTier) ? "クリエイティブの尺区分（A／B／C）を選択してください"
+        : "①カット・②初稿が完了してから提出してください"
+      );
       return;
     }
     setCheckSubmitError("");
@@ -1894,6 +1935,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {reel.rush && <Badge tone="red">🔥</Badge>}
+            {(reel.videoFormat || "fixed") === "creative" && <Badge tone="purple">{reelCheckCategoryLabel(reel)}</Badge>}
             {reel.assignedStaffId && <Badge tone="gray">{users.find(u => u.id === reel.assignedStaffId)?.name || "担当者"}</Badge>}
             {reel.completedStages >= 5 && <Badge tone="teal">投稿済み</Badge>}
             <ChevronRight size={14} style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
@@ -2015,6 +2057,19 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
               />
             </Field>
             <Field label="テーマ"><TextInput value={draft.theme} onChange={e => set({ theme: e.target.value })} disabled={!canEdit} /></Field>
+            <Field label="動画タイプ">
+              <div className="flex items-center gap-2 flex-wrap">
+                {VIDEO_FORMAT_OPTIONS.map(opt => (
+                  <label key={opt.key} className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer px-2.5 py-1.5 rounded-lg" style={{ background: (draft.videoFormat || "fixed") === opt.key ? "#FBE4F1" : "#F4F2EA", color: (draft.videoFormat || "fixed") === opt.key ? "#D6248A" : "#5F5E5A" }}>
+                    <input type="radio" name={`videoFormat-${reel.id}`} checked={(draft.videoFormat || "fixed") === opt.key} onChange={() => canEdit && set({ videoFormat: opt.key, ...(opt.key === "fixed" ? { creativeTier: "" } : {}) })} disabled={!canEdit} />
+                    {opt.label}
+                  </label>
+                ))}
+              </div>
+              {(draft.videoFormat || "fixed") === "creative" && (
+                <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>尺区分（A／B／C）は③チェック完了時にディレクターが判定して設定します。</p>
+              )}
+            </Field>
             <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
               <div className="grid sm:grid-cols-2 gap-2">
                 {EDITOR_STAGES.map(stage => (
@@ -2433,11 +2488,21 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                     )}
                   </Field>
                 </div>
+                {(reel.videoFormat || "fixed") === "creative" && (
+                  <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
+                    <Field label="尺区分（クリエイティブ・チェック完了前に判定して選択してください）">
+                      <select value={reel.creativeTier || ""} onChange={e => update({ creativeTier: e.target.value })} disabled={!canEdit || reel.checkSubmitted} className={inputCls} style={inputStyle}>
+                        <option value="">未判定</option>
+                        {CREATIVE_TIER_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
+                      </select>
+                    </Field>
+                  </div>
+                )}
                 <div className="flex justify-end mt-1.5">
                   <button
                     type="button"
                     disabled={!canEdit || (!reel.checkSubmitted && !canSubmitCheck(reel))}
-                    title={!reel.checkSubmitted && !canSubmitCheck(reel) ? (!reel.editorSecondaryId ? "チェック担当者を選択してください" : "①カット・②初稿が完了してから提出できます") : "クリックで完了・未完了を切り替え"}
+                    title={!reel.checkSubmitted && !canSubmitCheck(reel) ? (!reel.editorSecondaryId ? "チェック担当者を選択してください" : ((reel.videoFormat || "fixed") === "creative" && !reel.creativeTier) ? "クリエイティブの尺区分（A／B／C）を選択してください" : "①カット・②初稿が完了してから提出できます") : "クリックで完了・未完了を切り替え"}
                     onClick={submitCheck}
                     className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
                     style={{ background: reel.checkSubmitted ? "#0E90B8" : "#D6248A" }}
@@ -2591,6 +2656,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
     theme: "", editInstructions: "", script: "", driveUrl: "", referenceVideoUrl: "", assignedStaffId: "", deadline: "", postPlanDate: "", rush: false,
     cutEditorId: "", draftAssigneeId: "", cutDone: false, draftDone: false,
     editorSecondaryId: "", postAssigneeId: "",
+    videoFormat: "fixed",
     registeredDate: new Date().toISOString().slice(0, 10),
   });
   const setF = (patch) => setForm(f => ({ ...f, ...patch }));
@@ -2684,7 +2750,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
     if (!id) return;
     const src = existingReels.find(r => r.id === id);
     if (!src) return;
-    setForm(prev => ({ ...prev, theme: src.theme, editInstructions: src.editInstructions, script: src.script, driveUrl: "", assignedStaffId: src.assignedStaffId || "", deadline: "" }));
+    setForm(prev => ({ ...prev, theme: src.theme, editInstructions: src.editInstructions, script: src.script, driveUrl: "", assignedStaffId: src.assignedStaffId || "", deadline: "", videoFormat: src.videoFormat || "fixed" }));
     setInstructionsSubmitted(false);
   };
 
@@ -2783,6 +2849,17 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
               <TextInput type="date" value={form.registeredDate || new Date().toISOString().slice(0, 10)} onChange={e => setForm(f => ({ ...f, registeredDate: e.target.value }))} style={{ width: 160 }} />
             </Field>
             <Field label="テーマ"><TextInput value={form.theme} onChange={e => setForm(f => ({ ...f, theme: e.target.value }))} placeholder="今月のリールテーマ" /></Field>
+            <Field label="動画タイプ">
+              <div className="flex items-center gap-2 flex-wrap">
+                {VIDEO_FORMAT_OPTIONS.map(opt => (
+                  <label key={opt.key} className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer px-2.5 py-1.5 rounded-lg" style={{ background: form.videoFormat === opt.key ? "#FBE4F1" : "#F4F2EA", color: form.videoFormat === opt.key ? "#D6248A" : "#5F5E5A" }}>
+                    <input type="radio" name="newReelVideoFormat" checked={form.videoFormat === opt.key} onChange={() => setForm(f => ({ ...f, videoFormat: opt.key }))} />
+                    {opt.label}
+                  </label>
+                ))}
+              </div>
+              <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>クリエイティブを選んだ場合、尺区分（A／B／C）はディレクターが③チェック完了時に判定して設定します。</p>
+            </Field>
             <Field label="編集単価（任意・この案件専用の報酬を直接指定する場合に入力）">
               <div className="grid sm:grid-cols-2 gap-2">
                 {EDITOR_STAGES.map(stage => (
@@ -2961,6 +3038,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [commonInstructions, setCommonInstructions] = useState("");
   const [commonCutToAI, setCommonCutToAI] = useState(false);
   const [commonDraftToAI, setCommonDraftToAI] = useState(false);
+  const [commonVideoFormat, setCommonVideoFormat] = useState("");
   const [autoPostCount, setAutoPostCount] = useState(MAX_BULK_REELS);
   const [autoPostFirstDate, setAutoPostFirstDate] = useState("");
   // チェック提出期限は、投稿予定日のように均等配置するのではなく、月に2回だけ締切日を設けて
@@ -2969,7 +3047,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const [deadlineFirst, setDeadlineFirst] = useState("");
   const [deadlineSecond, setDeadlineSecond] = useState("");
 
-  const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false, cutToAI: false, draftToAI: false });
+  const makeEmptyRow = () => ({ key: uid("row"), theme: "", editInstructions: "", referenceVideoUrl: "", deadline: "", postPlanDate: "", rush: false, cutToAI: false, draftToAI: false, videoFormat: "fixed" });
   const [rows, setRows] = useState(() => Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
   const [lastRegisteredCount, setLastRegisteredCount] = useState(0);
   const [lastDraftSavedCount, setLastDraftSavedCount] = useState(0);
@@ -2998,7 +3076,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const resetAll = () => {
     setRows(Array.from({ length: MAX_BULK_REELS }, makeEmptyRow));
     setCommonShooterId(""); setCommonDeadline(""); setCommonInstructions("");
-    setCommonCutToAI(false); setCommonDraftToAI(false);
+    setCommonCutToAI(false); setCommonDraftToAI(false); setCommonVideoFormat("");
     setAutoPostCount(MAX_BULK_REELS); setAutoPostFirstDate("");
   };
 
@@ -3030,6 +3108,12 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
       cutToAI: commonCutToAI ? true : r.cutToAI,
       draftToAI: commonDraftToAI ? true : r.draftToAI,
     })));
+  };
+
+  // 動画タイプ（定型／クリエイティブ）を全行にまとめて反映する
+  const applyCommonVideoFormat = () => {
+    if (!commonVideoFormat) return;
+    setRows(prev => prev.map(r => ({ ...r, videoFormat: commonVideoFormat })));
   };
 
   // 「1本目の投稿予定日」と「月の投稿本数」から、1ヶ月の中でバランスよく投稿予定日が並ぶように自動設定する
@@ -3084,6 +3168,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         assignedStaffId: commonShooterId,
         cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
         draftAssigneeId: r.draftToAI ? AI_STAFF_ID : "",
+        videoFormat: r.videoFormat || "fixed",
         createdAt,
         // 編集指示まで入力済みの動画は「編集指示完了」の状態で、未入力の動画は「撮影完了」の状態で登録する
         completedStages: editInstructions.trim() ? 2 : 1,
@@ -3116,6 +3201,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
       assignedStaffId: commonShooterId,
       cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
       draftAssigneeId: r.draftToAI ? AI_STAFF_ID : "",
+      videoFormat: r.videoFormat || "fixed",
       registeredDate,
     }));
     onSaveDrafts(drafts);
@@ -3188,6 +3274,16 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         </div>
         <div className="flex justify-end mt-1">
           <button type="button" onClick={applyCommonToEmptyRows} className="text-xs font-semibold px-3 py-1.5 rounded-lg border" style={{ borderColor: "#DEDACD" }}>未入力の行に共通設定を反映</button>
+        </div>
+        <div className="flex items-center justify-between flex-wrap gap-2 mt-2 pt-2" style={{ borderTop: "1px dashed #DEDACD" }}>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>動画タイプ（全行に反映）</span>
+            <select value={commonVideoFormat} onChange={e => setCommonVideoFormat(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
+              <option value="">選択してください</option>
+              {VIDEO_FORMAT_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+            </select>
+          </div>
+          <button type="button" onClick={applyCommonVideoFormat} disabled={!commonVideoFormat} className="text-xs font-semibold px-3 py-1.5 rounded-lg border disabled:opacity-40" style={{ borderColor: "#DEDACD" }}>全行に反映</button>
         </div>
 
         <div className="mt-3 pt-3" style={{ borderTop: "1px dashed #DEDACD" }}>
@@ -3266,6 +3362,14 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
               <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold" style={{ color: r.draftToAI ? "#0E6B57" : "#A9A79C" }}>
                 <input type="checkbox" checked={!!r.draftToAI} onChange={e => updateRow(r.key, { draftToAI: e.target.checked })} /> ②初稿をAI社員に任せる
               </label>
+              <div className="inline-flex items-center rounded-lg overflow-hidden border shrink-0" style={{ borderColor: "#DEDACD" }}>
+                {VIDEO_FORMAT_OPTIONS.map(opt => (
+                  <button key={opt.key} type="button" onClick={() => updateRow(r.key, { videoFormat: opt.key })} className="text-[10px] font-semibold px-2 py-1"
+                    style={{ background: (r.videoFormat || "fixed") === opt.key ? "#D6248A" : "#fff", color: (r.videoFormat || "fixed") === opt.key ? "#fff" : "#5F5E5A" }}>
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ))}
@@ -3720,6 +3824,11 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
                 <MiniField label="チェック提出期限"><TextInput type="date" value={d.deadline || ""} onChange={e => update(d.id, { deadline: e.target.value })} style={miniInputStyle} /></MiniField>
                 <MiniField label="投稿予定日"><TextInput type="date" value={d.postPlanDate || ""} onChange={e => update(d.id, { postPlanDate: e.target.value })} style={miniInputStyle} /></MiniField>
                 <MiniField label="登録日"><TextInput type="date" value={d.registeredDate || ""} onChange={e => update(d.id, { registeredDate: e.target.value })} style={miniInputStyle} /></MiniField>
+                <MiniField label="動画タイプ">
+                  <select value={d.videoFormat || "fixed"} onChange={e => update(d.id, { videoFormat: e.target.value })} className={inputCls} style={miniInputStyle}>
+                    {VIDEO_FORMAT_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+                  </select>
+                </MiniField>
                 <label className="flex items-center justify-center gap-1 text-[10px] font-semibold px-1.5 py-1 rounded-lg cursor-pointer self-end" style={{ background: d.rush ? "#FCEBEB" : "#F4F2EA", color: d.rush ? "#A32D2D" : "#5F5E5A", border: d.rush ? "1px solid #F0A5A5" : "1px solid transparent" }}>
                   <input type="checkbox" checked={!!d.rush} onChange={e => update(d.id, { rush: e.target.checked })} />
                   🔥 即納
@@ -5408,7 +5517,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
 
         {section === "editing" && (
         <TaskCard title="編集中一覧" icon={Pencil} tone="#0E90B8" count={editingList.length}>
-          {simpleList(editingList, r => `担当：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}`)}
+          {simpleList(editingList, r => `担当：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}　｜　${reelCheckCategoryLabel(r)}`)}
         </TaskCard>
         )}
 
@@ -5424,7 +5533,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
           {checkWaitList.map(r => {
             const c = clients.find(x => x.id === r.clientId);
             const choice = getTaskCheckerChoice(r.id);
-            const names = `①カット：${users.find(u => u.id === r.cutEditorId)?.name || (r.cutEditorId === AI_STAFF_ID ? "AI社員" : "未割当")} ・ ②初稿：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}`;
+            const names = `①カット：${users.find(u => u.id === r.cutEditorId)?.name || (r.cutEditorId === AI_STAFF_ID ? "AI社員" : "未割当")} ・ ②初稿：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")} ・ ${reelCheckCategoryLabel(r)}`;
             return (
               <div key={r.id} className="rounded-lg p-2.5" style={{ background: "#FAF8F3" }}>
                 <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
@@ -5457,7 +5566,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
 
         {section === "checking" && (
         <TaskCard title="チェック中一覧" icon={Loader2} tone="#0E90B8" count={checkingList.length}>
-          {simpleList(checkingList, r => `担当：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}`)}
+          {simpleList(checkingList, r => `担当：${users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}　｜　${reelCheckCategoryLabel(r)}`)}
         </TaskCard>
         )}
 
@@ -5928,7 +6037,10 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]" style={{ color: "#59564B" }}>
           {isEditorRole && <span>①カット：¥{(parseFloat(rate.cutRate) || 0).toLocaleString()}／件</span>}
           {isEditorRole && <span>②初稿：¥{(parseFloat(rate.draftRate) || 0).toLocaleString()}／件</span>}
-          {isDirector && <span>③チェック：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック（定型）：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック（Aクリエイティブ）：¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック（Bクリエイティブ）：¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック（Cクリエイティブ）：¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件</span>}
           {isDirector && <span>ディレクター手入力時給：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（時給）：¥{(parseFloat(rate.shootRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（1件あたり）：¥{(parseFloat(rate.shootProjectRate) || 0).toLocaleString()}／件</span>}
@@ -6112,7 +6224,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
               <thead><tr><th>合計</th></tr></thead>
               <tbody><tr><td>¥{Math.round(directorTotal).toLocaleString()}</td></tr></tbody>
             </table>
-            <p className="staff-report-meta">③チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+            <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
             {renderStageTableForPdf(myDirectorRow)}
             {renderProjectLogTableForPdf(myDirectorProject.items)}
             {renderHourlyLogTableForPdf(myDirectorLog.items)}
@@ -6795,7 +6907,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
             <thead><tr><th>ディレクター合計</th></tr></thead>
             <tbody><tr><td>¥{Math.round(directorStaffRows.reduce((sum, s) => sum + s.totalAmount, 0) + directorLogSummaries.reduce((sum, s) => sum + s.total, 0) + directorProjectSummaries.reduce((sum, s) => sum + s.total, 0)).toLocaleString()}</td></tr></tbody>
           </table>
-          <p className="staff-report-meta">③チェック単価：¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+          <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
           {renderCategoryRowsForPdf(directorUsers.filter(u => !directorFilter || u.id === directorFilter), directorStaffRows, directorLogSummaries, directorProjectSummaries)}
         </div>
       </PrintPortal>
@@ -7142,10 +7254,20 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
             <Field label="②初稿単価">
               <TextInput type="number" value={rate.draftRate} onChange={e => upsertRate({ draftRate: e.target.value })} placeholder="円" />
             </Field>
-            <Field label="③チェック単価">
+            <Field label="③チェック単価（定型）">
               <TextInput type="number" value={rate.checkRate} onChange={e => upsertRate({ checkRate: e.target.value })} placeholder="円" />
             </Field>
+            <Field label="③チェック単価（Aクリエイティブ・〜25秒）">
+              <TextInput type="number" value={rate.checkRateA} onChange={e => upsertRate({ checkRateA: e.target.value })} placeholder="円" />
+            </Field>
+            <Field label="③チェック単価（Bクリエイティブ・〜45秒）">
+              <TextInput type="number" value={rate.checkRateB} onChange={e => upsertRate({ checkRateB: e.target.value })} placeholder="円" />
+            </Field>
+            <Field label="③チェック単価（Cクリエイティブ・〜60秒）">
+              <TextInput type="number" value={rate.checkRateC} onChange={e => upsertRate({ checkRateC: e.target.value })} placeholder="円" />
+            </Field>
           </div>
+          <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>クリエイティブの尺区分（A／B／C）は、③チェック完了時にディレクターが判定して設定するまでは「定型」の単価が適用されます。</p>
           <p className="text-xs font-semibold mb-1.5 mt-4" style={{ color: "#8B897F" }}>{monthLabel(monthFilter)}の撮影・手入力実績の単価（既定値）</p>
           <div className="grid sm:grid-cols-3 md:grid-cols-6 gap-2">
             <Field label="撮影単価（時給）">
