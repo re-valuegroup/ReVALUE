@@ -7889,6 +7889,7 @@ function AppInner() {
     <div style={{ fontFamily: "'Inter', sans-serif", background: "#F4F2EA", minHeight: "100vh", color: "#16171B" }}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;500;600;700&display=swap');
+        html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
         input:disabled, textarea:disabled, select:disabled { opacity: .6; }
         ::selection { background: #D6248A; color: #fff; }
       `}</style>
@@ -7945,11 +7946,11 @@ function AppInner() {
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition ${sidebarCollapsed ? "justify-center" : ""}`}
                       style={{ background: isOnTasks ? "#D6248A" : "transparent", color: isOnTasks ? "#fff" : "#B9B7AD" }}
                     >
-                      <item.icon size={17} />
+                      <item.icon size={17} className="shrink-0" />
                       {!sidebarCollapsed && (
                         <>
-                          {item.label}
-                          <ChevronRight size={14} className="ml-auto" style={{ transform: taskNavOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
+                          <span className="truncate min-w-0 flex-1 text-left">{item.label}</span>
+                          <ChevronRight size={14} className="ml-auto shrink-0" style={{ transform: taskNavOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
                         </>
                       )}
                     </button>
@@ -7975,7 +7976,8 @@ function AppInner() {
                   title={sidebarCollapsed ? item.label : ""}
                   className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition ${sidebarCollapsed ? "justify-center" : ""}`}
                   style={{ background: page === item.key ? "#D6248A" : "transparent", color: page === item.key ? "#fff" : "#B9B7AD" }}>
-                  <item.icon size={17} /> {!sidebarCollapsed && item.label}
+                  <item.icon size={17} className="shrink-0" />
+                  {!sidebarCollapsed && <span className="truncate min-w-0 flex-1 text-left">{item.label}</span>}
                   {!sidebarCollapsed && typeof item.count === "number" && item.count > 0 && (
                     <span
                       className="ml-auto text-[10px] font-bold rounded-full px-1.5 py-0.5 text-center shrink-0"
