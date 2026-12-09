@@ -5205,6 +5205,8 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
   // チェック中一覧：③チェックの担当者がすでに割り当てられ、実際にチェック作業が進んでいる動画
   const checkingList = checkWaitList.filter(r => r.editorSecondaryId);
+  // 要チェック一覧：③チェックの担当者がまだ決まっていない動画のみ（担当を決めたらチェック中一覧に移動する）
+  const checkUnassignedList = checkWaitList.filter(r => !r.editorSecondaryId);
 
   // ①カット未完成一覧：①カットがまだ完了していない動画
   const cutIncompleteList = activeReels.filter(r => !r.cutDone && reelMatchesTaskFilter(r))
@@ -5578,9 +5580,9 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         )}
 
         {section === "needcheck" && (
-        <TaskCard title="要チェック一覧" icon={ClipboardList} tone="#0E90B8" count={checkWaitList.length}>
-          {checkWaitList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>チェック待ちの動画はありません。</p>}
-          {checkWaitList.map(r => {
+        <TaskCard title="要チェック一覧" icon={ClipboardList} tone="#0E90B8" count={checkUnassignedList.length}>
+          {checkUnassignedList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>チェック担当者の指定が必要な動画はありません。</p>}
+          {checkUnassignedList.map(r => {
             const c = clients.find(x => x.id === r.clientId);
             const choice = getTaskCheckerChoice(r.id);
             const names = `①カット：${users.find(u => u.id === r.cutEditorId)?.name || (r.cutEditorId === AI_STAFF_ID ? "AI社員" : "未割当")} ・ ②初稿：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")} ・ ${reelCheckCategoryLabel(r)}`;
@@ -5589,7 +5591,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
                 <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left">
                   <p className="font-semibold text-xs">{c?.companyName} ・ {r.theme || "テーマ未設定"}</p>
                   <div className="flex items-center gap-1.5 my-0.5 flex-wrap"><DeadlineBadges reel={r} /></div>
-                  <p className="text-xs truncate" style={{ color: "#8B897F" }}>{names}　現担当：{users.find(u => u.id === r.editorSecondaryId)?.name || "未割当"}</p>
+                  <p className="text-xs truncate" style={{ color: "#8B897F" }}>{names}</p>
                 </button>
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                   <span className="text-[11px] font-semibold shrink-0" style={{ color: "#5F5E5A" }}>③チェック担当を指定：</span>
@@ -7962,7 +7964,7 @@ function AppInner() {
     [reels]
   );
   const needCheckCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted && !r.editorSecondaryId).length,
     [reels]
   );
   // 左メニューの「編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
