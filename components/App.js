@@ -3699,7 +3699,14 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
   };
 
   // 下書きの内容をもとに正式な動画案件を作成し、動画制作管理に登録する。登録後はこの下書きを一覧から削除する。
-  const register = (draft) => {
+  // 以前はローカルの状態を即座に書き換えてから裏側で非同期にSupabaseへ保存する作りだったため、
+  // 何らかの理由でreelsテーブルへの保存が失敗しても下書き側は先に削除されてしまい、案件が
+  // 「下書きにも動画制作管理にもない」状態で完全に消えてしまう不具合があった。
+  // そのため本登録ボタンを押したときは、実際にreelsテーブルへの保存が成功したことを確認してから
+  // 下書きを削除するようにし、保存に失敗した場合は下書きを残したままエラー内容を表示する。
+  const [registeringIds, setRegisteringIds] = useState({});
+  const [registerErrors, setRegisterErrors] = useState({});
+  const register = async (draft) => {
     const client = clients.find(c => c.id === draft.clientId);
     if (!client || !(draft.theme || "").trim()) return;
     const registeredDate = draft.registeredDate || toLocalDateStr(new Date());
@@ -3711,8 +3718,19 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     const rest = { ...draft };
     delete rest.id; delete rest.createdAt; delete rest.createdBy; delete rest.source; delete rest.registeredDate; delete rest.clientId;
     const newReel = { ...emptyReel(client.id, ym), ...rest, createdAt, completedStages: stage };
-    setReels(prev => [...prev, newReel]);
-    remove(draft.id);
+    setRegisteringIds(prev => ({ ...prev, [draft.id]: true }));
+    setRegisterErrors(prev => ({ ...prev, [draft.id]: "" }));
+    try {
+      const saved = await upsertRow("reels", newReel);
+      setReels(prev => [...prev, saved || newReel]);
+      await deleteRow("reel_drafts", draft.id);
+      remove(draft.id);
+    } catch (e) {
+      console.error("本登録に失敗しました", e);
+      setRegisterErrors(prev => ({ ...prev, [draft.id]: `本登録に失敗しました。下書きは削除していません。詳細: ${e?.message || String(e)}` }));
+    } finally {
+      setRegisteringIds(prev => ({ ...prev, [draft.id]: false }));
+    }
   };
 
   return (
@@ -3826,10 +3844,13 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <ConfirmButton onConfirm={() => remove(d.id)} className="text-[10px] font-semibold px-2 py-1 rounded-lg border" style={{ borderColor: "#F0A5A5", color: "#A32D2D" }}>削除</ConfirmButton>
-                  <ConfirmButton onConfirm={() => register(d)} disabled={!draftClient || !(d.theme || "").trim()} className="text-[10px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40" style={{ background: "#0E6B57" }}>本登録する</ConfirmButton>
+                  <ConfirmButton onConfirm={() => remove(d.id)} disabled={!!registeringIds[d.id]} className="text-[10px] font-semibold px-2 py-1 rounded-lg border disabled:opacity-40" style={{ borderColor: "#F0A5A5", color: "#A32D2D" }}>削除</ConfirmButton>
+                  <ConfirmButton onConfirm={() => register(d)} disabled={!draftClient || !(d.theme || "").trim() || !!registeringIds[d.id]} className="text-[10px] font-semibold px-2 py-1 rounded-lg text-white disabled:opacity-40" style={{ background: "#0E6B57" }}>{registeringIds[d.id] ? "登録中…" : "本登録する"}</ConfirmButton>
                 </div>
               </div>
+              {registerErrors[d.id] && (
+                <p className="text-[10px] font-semibold mb-1" style={{ color: "#A32D2D" }}>{registerErrors[d.id]}</p>
+              )}
 
               <div className="grid sm:grid-cols-12 gap-1.5 items-start">
                 <div className="sm:col-span-4">
