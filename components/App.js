@@ -40,8 +40,8 @@ const TASK_SUBSECTIONS = [
   { key: "check", label: "③チェック待ち" },
   { key: "cutincomplete", label: "①カット未完成一覧" },
   { key: "cutting", label: "カット編集中" },
-  { key: "draftincomplete", label: "初稿未完成一覧（カット済み）" },
-  { key: "editing", label: "②初稿編集中一覧" },
+  { key: "draftincomplete", label: "②初稿未完成一覧（カット済み）" },
+  { key: "editing", label: "初稿編集中一覧" },
   { key: "needcheck", label: "③要チェック一覧" },
   { key: "checking", label: "チェック中一覧" },
   { key: "clientcheck", label: "クライアントの確認待ち" },
@@ -5314,7 +5314,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         )}
 
         {section === "draftincomplete" && (
-        <TaskCard title="初稿未完成一覧（カット済み）" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
+        <TaskCard title="②初稿未完成一覧（カット済み）" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
           {draftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>初稿が未完成の動画はありません。</p>}
           {draftIncompleteList.length > 0 && (
             <>
@@ -5334,7 +5334,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         )}
 
         {section === "editing" && (
-        <TaskCard title="②初稿編集中一覧" icon={Pencil} tone="#0E90B8" count={editingList.length}>
+        <TaskCard title="初稿編集中一覧" icon={Pencil} tone="#0E90B8" count={editingList.length}>
           {simpleList(editingList, r => `担当：${users.find(u => u.id === r.draftAssigneeId)?.name || (r.draftAssigneeId === AI_STAFF_ID ? "AI社員" : "未割当")}　｜　${reelCheckCategoryLabel(r)}`)}
         </TaskCard>
         )}
@@ -7720,7 +7720,7 @@ function AppInner() {
     }
   };
 
-  // 左メニューの「①カット未完成一覧」「初稿未完成一覧（カット済み）」「要チェック一覧」に表示する件数バッジ
+  // 左メニューの「①カット未完成一覧」「②初稿未完成一覧（カット済み）」「③要チェック一覧」に表示する件数バッジ
   const cutIncompleteCount = useMemo(
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone).length,
     [reels]
@@ -7733,7 +7733,7 @@ function AppInner() {
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted && !r.editorSecondaryId).length,
     [reels]
   );
-  // 左メニューの「カット編集中」「②初稿編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
+  // 左メニューの「カット編集中」「初稿編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
   const cuttingCount = useMemo(
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && r.cutEditorId).length,
     [reels]
@@ -7766,8 +7766,8 @@ function AppInner() {
       { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"], count: reelDraftsCount },
       { key: "reelcutincomplete", label: "①カット未完成一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cutIncompleteCount },
       { key: "cutting", label: "カット編集中", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cuttingCount },
-      { key: "reeldraftincomplete", label: "初稿未完成一覧（カット済み）", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
-      { key: "editing", label: "②初稿編集中一覧", icon: Pencil, roles: ["admin", "editor", "shooter", "designer"], count: editingCount },
+      { key: "reeldraftincomplete", label: "②初稿未完成一覧", subLabel: "（カット済み）", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
+      { key: "editing", label: "初稿編集中一覧", icon: Pencil, roles: ["admin", "editor", "shooter", "designer"], count: editingCount },
       { key: "needcheck", label: "③要チェック一覧", icon: ClipboardList, roles: ["admin", "editor", "shooter", "designer"], count: needCheckCount },
       { key: "checking", label: "チェック中一覧", icon: Loader2, roles: ["admin", "editor", "shooter", "designer"], count: checkingCount },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"], count: clientCheckWaitCount },
@@ -7882,7 +7882,12 @@ function AppInner() {
                   className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition ${sidebarCollapsed ? "justify-center" : ""}`}
                   style={{ background: page === item.key ? "#D6248A" : "transparent", color: page === item.key ? "#fff" : "#B9B7AD" }}>
                   <item.icon size={17} className="shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate min-w-0 flex-1 text-left">{item.label}</span>}
+                  {!sidebarCollapsed && (
+                    <span className="min-w-0 flex-1 text-left leading-tight">
+                      <span className="truncate block">{item.label}</span>
+                      {item.subLabel && <span className="truncate block" style={{ fontSize: 8, opacity: 0.75 }}>{item.subLabel}</span>}
+                    </span>
+                  )}
                   {!sidebarCollapsed && typeof item.count === "number" && item.count > 0 && (
                     <span
                       className="ml-auto text-[10px] font-bold rounded-full px-1.5 py-0.5 text-center shrink-0"
