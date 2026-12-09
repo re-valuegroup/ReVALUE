@@ -38,7 +38,8 @@ const TASK_SUBSECTIONS = [
   { key: "cut", label: "①カット待ち" },
   { key: "draft", label: "②初稿待ち" },
   { key: "check", label: "③チェック待ち" },
-  { key: "draftincomplete", label: "初稿未完成一覧" },
+  { key: "cutincomplete", label: "①カット未完成一覧" },
+  { key: "draftincomplete", label: "初稿未完成一覧（カット済み）" },
   { key: "editing", label: "編集中一覧" },
   { key: "needcheck", label: "要チェック一覧" },
   { key: "checking", label: "チェック中一覧" },
@@ -3628,6 +3629,7 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
   const [bulkShooterId, setBulkShooterId] = useState("");
   const [bulkCutToAI, setBulkCutToAI] = useState(false);
   const [bulkDraftToAI, setBulkDraftToAI] = useState(false);
+  const [bulkVideoFormat, setBulkVideoFormat] = useState("");
   const [bulkInstructions, setBulkInstructions] = useState("");
   const [bulkAutoPostCount, setBulkAutoPostCount] = useState(1);
   const [bulkAutoPostFirstDate, setBulkAutoPostFirstDate] = useState("");
@@ -3659,6 +3661,13 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     if (clientDraftsAsc.length === 0 || !bulkInstructions.trim()) return;
     const ids = new Set(clientDraftsAsc.map(d => d.id));
     setReelDrafts(prev => prev.map(d => (ids.has(d.id) && !(d.editInstructions || "").trim()) ? { ...d, editInstructions: bulkInstructions } : d));
+  };
+
+  // 動画タイプ（定型／クリエイティブ／ショートドラマ）を、絞り込み中の下書き全件にまとめて反映する
+  const applyBulkVideoFormat = () => {
+    if (clientDraftsAsc.length === 0 || !bulkVideoFormat) return;
+    const ids = new Set(clientDraftsAsc.map(d => d.id));
+    setReelDrafts(prev => prev.map(d => ids.has(d.id) ? { ...d, videoFormat: bulkVideoFormat } : d));
   };
 
   const applyBulkAutoPostDates = () => {
@@ -3732,6 +3741,16 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
               </select>
             </Field>
             <button type="button" onClick={applyBulkShooter} className="text-xs font-semibold px-3 py-2 rounded-lg text-white h-fit" style={{ background: "#16171B" }}>担当撮影者を全件に反映</button>
+          </div>
+
+          <div className="grid sm:grid-cols-3 gap-3 items-end mb-2">
+            <Field label="動画タイプ（全件に反映）">
+              <select value={bulkVideoFormat} onChange={e => setBulkVideoFormat(e.target.value)} className={inputCls} style={inputStyle}>
+                <option value="">選択してください</option>
+                {VIDEO_FORMAT_OPTIONS.map(opt => <option key={opt.key} value={opt.key}>{opt.label}</option>)}
+              </select>
+            </Field>
+            <button type="button" onClick={applyBulkVideoFormat} disabled={!bulkVideoFormat} className="text-xs font-semibold px-3 py-2 rounded-lg text-white disabled:opacity-40 h-fit" style={{ background: "#16171B" }}>動画タイプを全件に反映</button>
           </div>
 
           <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
@@ -5187,12 +5206,17 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   // チェック中一覧：③チェックの担当者がすでに割り当てられ、実際にチェック作業が進んでいる動画
   const checkingList = checkWaitList.filter(r => r.editorSecondaryId);
 
-  // 初稿未完成一覧：②初稿がまだ完了していない動画（①カットが終わっているかどうかは問わない）
-  const draftIncompleteList = activeReels.filter(r => !r.draftDone && reelMatchesTaskFilter(r))
+  // ①カット未完成一覧：①カットがまだ完了していない動画
+  const cutIncompleteList = activeReels.filter(r => !r.cutDone && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
-  // 初稿未完成一覧を、現在手が空いている工程（①カットが未完了なら①カット、完了済みなら②初稿）の担当が
+  // 初稿未完成一覧（カット済み）：①カットは完了しているが、②初稿がまだ完了していない動画
+  const draftIncompleteList = activeReels.filter(r => r.cutDone && !r.draftDone && reelMatchesTaskFilter(r))
+    .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
+  // いずれの一覧も、現在手が空いている工程（①カットが未完了なら①カット、完了済みなら②初稿）の担当が
   // AI社員か編集者かで分けて表示する（登録時の「AI社員に任せる」チェックがそのままここに反映される）
   const draftIncompletePendingRole = (r) => (r.cutDone ? r.draftAssigneeId : r.cutEditorId);
+  const aiCutIncompleteList = cutIncompleteList.filter(r => draftIncompletePendingRole(r) === AI_STAFF_ID);
+  const editorCutIncompleteList = cutIncompleteList.filter(r => draftIncompletePendingRole(r) !== AI_STAFF_ID);
   const aiDraftIncompleteList = draftIncompleteList.filter(r => draftIncompletePendingRole(r) === AI_STAFF_ID);
   const editorDraftIncompleteList = draftIncompleteList.filter(r => draftIncompletePendingRole(r) !== AI_STAFF_ID);
 
@@ -5501,8 +5525,28 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
         </TaskCard>
         )}
 
+        {section === "cutincomplete" && (
+        <TaskCard title="①カット未完成一覧" icon={Scissors} tone="#0E90B8" count={cutIncompleteList.length}>
+          {cutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>カットが未完成の動画はありません。</p>}
+          {cutIncompleteList.length > 0 && (
+            <>
+              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#96185E", background: "#FBE4F1" }}>編集者が担当（{editorCutIncompleteList.length}件）</p>
+              <div className="space-y-2 mb-3">
+                {editorCutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
+                {editorCutIncompleteList.map(r => renderDraftIncompleteItem(r))}
+              </div>
+              <p className="inline-block text-xs font-bold mb-2 px-2.5 py-1 rounded-lg" style={{ color: "#6B3FA0", background: "#F1E9FB" }}>AI社員が担当（{aiCutIncompleteList.length}件）</p>
+              <div className="space-y-2">
+                {aiCutIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>該当する動画はありません。</p>}
+                {aiCutIncompleteList.map(r => renderDraftIncompleteItem(r))}
+              </div>
+            </>
+          )}
+        </TaskCard>
+        )}
+
         {section === "draftincomplete" && (
-        <TaskCard title="初稿未完成一覧" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
+        <TaskCard title="初稿未完成一覧（カット済み）" icon={MessageCircle} tone="#0E90B8" count={draftIncompleteList.length}>
           {draftIncompleteList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>初稿が未完成の動画はありません。</p>}
           {draftIncompleteList.length > 0 && (
             <>
@@ -7629,7 +7673,6 @@ function AppInner() {
   const [reelsFocusClient, setReelsFocusClient] = useState(null);
   const [reelsFocusReelId, setReelsFocusReelId] = useState(null);
   const [taskSection, setTaskSection] = useState("");
-  const [taskNavOpen, setTaskNavOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   // PCで表示した時に、左メニューを折りたたんでコンパクトにできるようにする
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -7874,7 +7917,7 @@ function AppInner() {
 
   const goReels = (clientId) => { navigateTo("reels", { reelsFocusClient: clientId }); };
   const goReelDetail = (clientId, reelId) => { navigateTo("reels", { reelsFocusClient: clientId, reelsFocusReelId: reelId }); };
-  const goTaskSection = (section) => { navigateTo("tasks"); setTaskSection(section); setTaskNavOpen(true); };
+  const goTaskSection = (section) => { navigateTo("tasks"); setTaskSection(section); };
   const goClientDetail = (clientId) => { navigateTo("clients", { openClientId: clientId }); };
   const goReelDrafts = () => { navigateTo("reeldrafts"); };
   // 新規動画登録・一括新規動画登録の「下書き保存」から呼ばれる。保存した人・保存日時を記録しておき、
@@ -7909,9 +7952,13 @@ function AppInner() {
     }
   };
 
-  // 左メニューの「初稿未完成一覧」「要チェック一覧」に表示する件数バッジ
+  // 左メニューの「①カット未完成一覧」「初稿未完成一覧（カット済み）」「要チェック一覧」に表示する件数バッジ
+  const cutIncompleteCount = useMemo(
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone).length,
+    [reels]
+  );
   const draftIncompleteCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.draftDone).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone).length,
     [reels]
   );
   const needCheckCount = useMemo(
@@ -7945,21 +7992,21 @@ function AppInner() {
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"], count: reelDraftsCount },
-      { key: "reeldraftincomplete", label: "初稿未完成一覧", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
+      { key: "reelcutincomplete", label: "①カット未完成一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cutIncompleteCount },
+      { key: "reeldraftincomplete", label: "初稿未完成一覧（カット済み）", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
       { key: "editing", label: "編集中一覧", icon: Pencil, roles: ["admin", "editor", "shooter", "designer"], count: editingCount },
       { key: "needcheck", label: "要チェック一覧", icon: ClipboardList, roles: ["admin", "editor", "shooter", "designer"], count: needCheckCount },
       { key: "checking", label: "チェック中一覧", icon: Loader2, roles: ["admin", "editor", "shooter", "designer"], count: checkingCount },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"], count: clientCheckWaitCount },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"], count: postWaitCount },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
-      { key: "tasks", label: "タスク管理", icon: CheckSquare, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "myperformance", label: "自分の実績", icon: Wallet, roles: ["admin", "editor", "shooter", "designer", "director", "sns"] },
       { key: "analytics", label: "分析資料", icon: BarChart3, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "finance", label: "経理管理", icon: Wallet, roles: ["admin"] },
       { key: "users", label: "メンバー管理", icon: UserCog, roles: ["admin"] },
     ];
     return base.filter(i => !currentUser || i.roles.some(r => (currentUser.roles || []).includes(r)));
-  }, [currentUser, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, postWaitCount]);
+  }, [currentUser, cutIncompleteCount, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, postWaitCount]);
 
   if (!authChecked) {
     return <div className="min-h-screen flex items-center justify-center" style={{ background: "#16171B" }}><Loader2 className="animate-spin" color="#fff" /></div>;
@@ -8000,6 +8047,7 @@ function AppInner() {
       case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "reeldrafts": return <ReelDraftsPage clients={clients} users={activeUsers} reelDrafts={reelDrafts} setReelDrafts={setReelDrafts} reels={reels} setReels={setReels} currentUser={currentUser} onGoReels={goReels} />;
+      case "reelcutincomplete": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="cutincomplete" setCalendarEvents={setCalendarEvents} />;
       case "reeldraftincomplete": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="draftincomplete" setCalendarEvents={setCalendarEvents} />;
       case "editing": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="editing" setCalendarEvents={setCalendarEvents} />;
       case "needcheck": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="needcheck" setCalendarEvents={setCalendarEvents} />;
@@ -8054,55 +8102,6 @@ function AppInner() {
           </button>
           <nav className="px-3 mt-2 space-y-1 flex-1 min-h-0 overflow-y-auto pb-3">
             {navItems.map(item => {
-              if (item.key === "tasks") {
-                const isOnTasks = page === "tasks";
-                return (
-                  <div key={item.key}>
-                    <button
-                      onClick={() => {
-                        if (sidebarCollapsed) {
-                          navigateTo("tasks");
-                          setTaskSection("");
-                          return;
-                        }
-                        if (isOnTasks) {
-                          setTaskNavOpen(s => !s);
-                        } else {
-                          navigateTo("tasks");
-                          setTaskSection("");
-                          setTaskNavOpen(true);
-                          // ここでは閉じない：サブメニュー（全体表示〜投稿完了一覧）から選んでもらう
-                        }
-                      }}
-                      title={sidebarCollapsed ? item.label : ""}
-                      className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold transition ${sidebarCollapsed ? "justify-center" : ""}`}
-                      style={{ background: isOnTasks ? "#D6248A" : "transparent", color: isOnTasks ? "#fff" : "#B9B7AD" }}
-                    >
-                      <item.icon size={17} className="shrink-0" />
-                      {!sidebarCollapsed && (
-                        <>
-                          <span className="truncate min-w-0 flex-1 text-left">{item.label}</span>
-                          <ChevronRight size={14} className="ml-auto shrink-0" style={{ transform: taskNavOpen ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
-                        </>
-                      )}
-                    </button>
-                    {!sidebarCollapsed && taskNavOpen && (
-                      <div className="mt-1 ml-3 pl-3 space-y-0.5" style={{ borderLeft: "1px solid #3A3B42" }}>
-                        {TASK_SUBSECTIONS.map(sub => (
-                          <button
-                            key={sub.key || "all"}
-                            onClick={() => { navigateTo("tasks"); setTaskSection(sub.key); setNavOpen(false); }}
-                            className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-semibold transition"
-                            style={{ background: isOnTasks && taskSection === sub.key ? "#FBE4F1" : "transparent", color: isOnTasks && taskSection === sub.key ? "#D6248A" : "#8B897F" }}
-                          >
-                            {sub.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              }
               return (
                 <button key={item.key} onClick={() => { navigateTo(item.key); setNavOpen(false); }}
                   title={sidebarCollapsed ? item.label : ""}
