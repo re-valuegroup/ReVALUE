@@ -3721,9 +3721,12 @@ function ReelDraftsPage({ clients, users, reelDrafts, setReelDrafts, reels, setR
     setRegisteringIds(prev => ({ ...prev, [draft.id]: true }));
     setRegisterErrors(prev => ({ ...prev, [draft.id]: "" }));
     try {
-      const saved = await upsertRow("reels", newReel);
-      setReels(prev => [...prev, saved || newReel]);
-      await deleteRow("reel_drafts", draft.id);
+      // ここでreelsテーブルへの保存が成功するまで待ってから、初めて下書きをローカルの一覧から
+      // 削除する（実際にreel_draftsテーブルから削除するのは、他の削除操作と同様に既存の自動同期
+      // の仕組み（syncReelDrafts。失敗時は1回自動再試行される）に任せる）。
+      // 他の保存処理と同じbulkUpsertを使う（保存後の内容の読み戻しに依存しない、より単純で確実な経路）。
+      await bulkUpsert("reels", [newReel], "id");
+      setReels(prev => [...prev, newReel]);
       remove(draft.id);
     } catch (e) {
       console.error("本登録に失敗しました", e);
