@@ -78,27 +78,33 @@ function shootMonthFromSchedule(reel, staffId, calendarEvents) {
 // roleGetter(reel): その工程の担当者IDを返す関数 / test(reel): その工程が完了しているかどうか
 // monthOf(reel, calendarEvents): その工程の実績を計上する年月（スケジュールの着手・完了日が基準。無ければ実際の完了日→登録年月）
 // rateKey: payRatesの中の対応する単価項目（nullなら単価計算の対象外・件数のみ集計）
-// 動画のタイプ区分：定型／クリエイティブ。クリエイティブはさらに尺（秒数）に応じてA/B/Cに分かれるが、
+// 動画のタイプ区分：定型／クリエイティブ／ショートドラマ。クリエイティブはさらに尺（秒数）に応じてA/B/Cに分かれるが、
 // この判定は動画登録時点ではまだできないため、③チェックが完了した時点でディレクターが書き出し済みの動画を
 // 確認し、尺区分（A/B/C）を判定・設定する運用とする（判定するまでは定型と同じ単価を既定値として扱う）。
+// ショートドラマは尺区分による細分化はせず、単独の報酬区分として扱う。
 const VIDEO_FORMAT_OPTIONS = [
   { key: "fixed", label: "定型" },
   { key: "creative", label: "クリエイティブ" },
+  { key: "shortdrama", label: "ショートドラマ" },
 ];
 const CREATIVE_TIER_OPTIONS = [
   { key: "A", label: "Aクリエイティブ（〜25秒）" },
   { key: "B", label: "Bクリエイティブ（〜45秒）" },
   { key: "C", label: "Cクリエイティブ（〜60秒）" },
 ];
-// ③チェックの単価は、定型／Aクリエイティブ／Bクリエイティブ／Cクリエイティブの4パターンで別々に設定できるようにする
+// ③チェックの単価は、定型／Aクリエイティブ／Bクリエイティブ／Cクリエイティブ／ショートドラマの5パターンで別々に設定できるようにする
 // （経理管理の報酬単価設定ページでそれぞれ設定）。クリエイティブでも尺区分が未判定の間は、ひとまず定型の単価を適用する。
 function checkRateKeyForReel(r) {
-  if ((r.videoFormat || "fixed") === "creative" && r.creativeTier) return "checkRate" + r.creativeTier;
+  const format = r.videoFormat || "fixed";
+  if (format === "shortdrama") return "checkRateShortDrama";
+  if (format === "creative" && r.creativeTier) return "checkRate" + r.creativeTier;
   return "checkRate";
 }
-// スタッフ実績・報酬単価設定の一覧で、③チェックの行がどの区分（定型／A/B/Cクリエイティブ）の単価が適用されているかを表示するためのラベル
+// スタッフ実績・報酬単価設定の一覧で、③チェックの行がどの区分（定型／A/B/Cクリエイティブ／ショートドラマ）の単価が適用されているかを表示するためのラベル
 function reelCheckCategoryLabel(r) {
-  if ((r.videoFormat || "fixed") !== "creative") return "定型";
+  const format = r.videoFormat || "fixed";
+  if (format === "shortdrama") return "ショートドラマ";
+  if (format !== "creative") return "定型";
   if (!r.creativeTier) return "クリエイティブ（尺区分未判定）";
   return CREATIVE_TIER_OPTIONS.find(t => t.key === r.creativeTier)?.label || `${r.creativeTier}クリエイティブ`;
 }
@@ -127,7 +133,7 @@ const PAID_SNS_STAGES = [];
 const emptyPayRate = (ym) => ({
   yearMonth: ym,
   cutRate: "", draftRate: "",
-  checkRate: "", checkRateA: "", checkRateB: "", checkRateC: "", directorHourlyRate: "",
+  checkRate: "", checkRateA: "", checkRateB: "", checkRateC: "", checkRateShortDrama: "", directorHourlyRate: "",
   shootRate: "", shootProjectRate: "",
   postRate: "",
 });
@@ -1935,7 +1941,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {reel.rush && <Badge tone="red">🔥</Badge>}
-            {(reel.videoFormat || "fixed") === "creative" && <Badge tone="purple">{reelCheckCategoryLabel(reel)}</Badge>}
+            {(reel.videoFormat || "fixed") !== "fixed" && <Badge tone="purple">{reelCheckCategoryLabel(reel)}</Badge>}
             {reel.assignedStaffId && <Badge tone="gray">{users.find(u => u.id === reel.assignedStaffId)?.name || "担当者"}</Badge>}
             {reel.completedStages >= 5 && <Badge tone="teal">投稿済み</Badge>}
             <ChevronRight size={14} style={{ transform: expanded ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
@@ -6041,6 +6047,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
           {isDirector && <span>③チェック（Aクリエイティブ）：¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／件</span>}
           {isDirector && <span>③チェック（Bクリエイティブ）：¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／件</span>}
           {isDirector && <span>③チェック（Cクリエイティブ）：¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件</span>}
+          {isDirector && <span>③チェック（ショートドラマ）：¥{(parseFloat(rate.checkRateShortDrama) || 0).toLocaleString()}／件</span>}
           {isDirector && <span>ディレクター手入力時給：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（時給）：¥{(parseFloat(rate.shootRate) || 0).toLocaleString()}／時間</span>}
           {isShooter && <span>撮影（1件あたり）：¥{(parseFloat(rate.shootProjectRate) || 0).toLocaleString()}／件</span>}
@@ -6224,7 +6231,7 @@ function MyPerformancePage({ clients, payRates, reels, setReels, users, currentU
               <thead><tr><th>合計</th></tr></thead>
               <tbody><tr><td>¥{Math.round(directorTotal).toLocaleString()}</td></tr></tbody>
             </table>
-            <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+            <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／ショートドラマ¥{(parseFloat(rate.checkRateShortDrama) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
             {renderStageTableForPdf(myDirectorRow)}
             {renderProjectLogTableForPdf(myDirectorProject.items)}
             {renderHourlyLogTableForPdf(myDirectorLog.items)}
@@ -6907,7 +6914,7 @@ function FinancePage({ clients, finance, setFinance, payRates, setPayRates, reel
             <thead><tr><th>ディレクター合計</th></tr></thead>
             <tbody><tr><td>¥{Math.round(directorStaffRows.reduce((sum, s) => sum + s.totalAmount, 0) + directorLogSummaries.reduce((sum, s) => sum + s.total, 0) + directorProjectSummaries.reduce((sum, s) => sum + s.total, 0)).toLocaleString()}</td></tr></tbody>
           </table>
-          <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
+          <p className="staff-report-meta">③チェック単価：定型¥{(parseFloat(rate.checkRate) || 0).toLocaleString()}／Aクリエイティブ¥{(parseFloat(rate.checkRateA) || 0).toLocaleString()}／Bクリエイティブ¥{(parseFloat(rate.checkRateB) || 0).toLocaleString()}／Cクリエイティブ¥{(parseFloat(rate.checkRateC) || 0).toLocaleString()}／ショートドラマ¥{(parseFloat(rate.checkRateShortDrama) || 0).toLocaleString()}／件　手入力時給（既定）：¥{(parseFloat(rate.directorHourlyRate) || 0).toLocaleString()}／時間</p>
           {renderCategoryRowsForPdf(directorUsers.filter(u => !directorFilter || u.id === directorFilter), directorStaffRows, directorLogSummaries, directorProjectSummaries)}
         </div>
       </PrintPortal>
@@ -7265,6 +7272,9 @@ function RateSettingsPage({ clients, users, reels, setReels, payRates, setPayRat
             </Field>
             <Field label="③チェック単価（Cクリエイティブ・〜60秒）">
               <TextInput type="number" value={rate.checkRateC} onChange={e => upsertRate({ checkRateC: e.target.value })} placeholder="円" />
+            </Field>
+            <Field label="③チェック単価（ショートドラマ）">
+              <TextInput type="number" value={rate.checkRateShortDrama} onChange={e => upsertRate({ checkRateShortDrama: e.target.value })} placeholder="円" />
             </Field>
           </div>
           <p className="text-[10px] mt-1" style={{ color: "#A9A79C" }}>クリエイティブの尺区分（A／B／C）は、③チェック完了時にディレクターが判定して設定するまでは「定型」の単価が適用されます。</p>
