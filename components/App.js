@@ -7715,6 +7715,11 @@ function AppInner() {
     }
   };
 
+  // 左メニューの「編集指示待ち」に表示する件数バッジ（撮影は完了したが、編集指示がまだ入力されていない動画）
+  const editInstructionsCount = useMemo(
+    () => reels.filter(r => r.completedStages === 1).length,
+    [reels]
+  );
   // 左メニューの「①カット未完成一覧」「②初稿未完成一覧（カット済み）」「③要チェック一覧」に表示する件数バッジ
   const cutIncompleteCount = useMemo(
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && !r.cutEditorId).length,
@@ -7759,6 +7764,7 @@ function AppInner() {
       { key: "reels", label: "動画制作管理", icon: Video, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "bulkregister", label: "一括新規動画登録", icon: Camera, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "reeldrafts", label: "動画下書き一覧", icon: FileText, roles: ["admin", "editor", "shooter", "designer"], count: reelDraftsCount },
+      { key: "reeleditinstructions", label: "編集指示待ち", icon: MessageSquare, roles: ["admin", "editor", "shooter", "designer"], count: editInstructionsCount },
       { key: "reelcutincomplete", label: "①カット未完成一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cutIncompleteCount },
       { key: "cutting", label: "カット編集中一覧", icon: Scissors, roles: ["admin", "editor", "shooter", "designer"], count: cuttingCount },
       { key: "reeldraftincomplete", label: "②初稿未完成一覧", subLabel: "（カット済み）", icon: MessageCircle, roles: ["admin", "editor", "shooter", "designer"], count: draftIncompleteCount },
@@ -7774,7 +7780,7 @@ function AppInner() {
       { key: "users", label: "メンバー管理", icon: UserCog, roles: ["admin"] },
     ];
     return base.filter(i => !currentUser || i.roles.some(r => (currentUser.roles || []).includes(r)));
-  }, [currentUser, cutIncompleteCount, cuttingCount, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, postWaitCount]);
+  }, [currentUser, editInstructionsCount, cutIncompleteCount, cuttingCount, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, postWaitCount]);
 
   if (!authChecked) {
     return <div className="min-h-screen flex items-center justify-center" style={{ background: "#16171B" }}><Loader2 className="animate-spin" color="#fff" /></div>;
@@ -7815,6 +7821,7 @@ function AppInner() {
       case "reels": return <ReelsPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} calendarEvents={calendarEvents} setCalendarEvents={setCalendarEvents} currentUser={currentUser} focusClientId={reelsFocusClient} focusReelId={reelsFocusReelId} onDirtyChange={registerDirtyReel} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "bulkregister": return <BulkNewReelPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onSaveDrafts={saveReelDrafts} onGoDrafts={goReelDrafts} />;
       case "reeldrafts": return <ReelDraftsPage clients={clients} users={activeUsers} reelDrafts={reelDrafts} setReelDrafts={setReelDrafts} reels={reels} setReels={setReels} currentUser={currentUser} onGoReels={goReels} />;
+      case "reeleditinstructions": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="edit_instructions" setCalendarEvents={setCalendarEvents} />;
       case "reelcutincomplete": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="cutincomplete" setCalendarEvents={setCalendarEvents} />;
       case "cutting": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="cutting" setCalendarEvents={setCalendarEvents} />;
       case "reeldraftincomplete": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="draftincomplete" setCalendarEvents={setCalendarEvents} />;
