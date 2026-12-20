@@ -4404,9 +4404,9 @@ function DashboardPage({ clients: allClients, reels: allReels, setReels, users, 
 
   // 全体の進行状況：今月の動画制作案件数・カット/初稿/チェックの未完成数・クライアントの要確認数・投稿待ち数
   const thisMonthReels = reels.filter(r => r.yearMonth === ym);
-  const cutIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone).length;
-  const draftIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone).length;
-  const checkIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted).length;
+  const cutIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && !r.cutDone).length;
+  const draftIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && !r.draftDone).length;
+  const checkIncompleteCountDash = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && r.draftDone && !r.checkSubmitted).length;
   const clientCheckWaitCountDash = reels.filter(r => r.checkSubmitted && !r.clientConfirmed && r.completedStages < 5).length;
   const postWaitCountDash = reels.filter(r => r.clientConfirmed && r.completedStages < 5).length;
   const progressStats = [
@@ -4954,7 +4954,11 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
     return true;
   };
 
-  const activeReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions);
+  // 編集指示の文章が（過去データなどの事情で）空のままでも、①②③の各一覧から漏れて
+  // 「どのメニューの数字にも出てこない」状態にならないよう、ここでは編集指示の有無を問わず
+  // completedStagesだけで判定する（編集指示が本当に未入力なのは主にcompletedStages===1のときで、
+  // それは「編集指示待ち」側で別途カウントしている）。
+  const activeReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5);
 
   const shootItems = reels.filter(r => r.completedStages === 0)
     .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth));
@@ -7726,29 +7730,31 @@ function AppInner() {
     [reels]
   );
   // 左メニューの「①カット未完成一覧」「②初稿未完成一覧（カット済み）」「③要チェック一覧」に表示する件数バッジ
+  // （過去データ等で編集指示の文章が空のまま進んでしまった案件も、どの数字にも現れなくなることがないよう、
+  // 編集指示の有無では絞り込まずcompletedStages・各工程の完了フラグ・担当割当のみで判定する）
   const cutIncompleteCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && !r.cutEditorId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && !r.cutDone && !r.cutEditorId).length,
     [reels]
   );
   const draftIncompleteCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone && !r.draftAssigneeId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && !r.draftDone && !r.draftAssigneeId).length,
     [reels]
   );
   const needCheckCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted && !r.editorSecondaryId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && r.draftDone && !r.checkSubmitted && !r.editorSecondaryId).length,
     [reels]
   );
   // 左メニューの「カット編集中一覧」「初稿編集中一覧」「チェック中一覧」に表示する件数バッジ（担当者がすでに割り当てられ、実際に作業中のもの）
   const cuttingCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && !r.cutDone && r.cutEditorId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && !r.cutDone && r.cutEditorId).length,
     [reels]
   );
   const editingCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && !r.draftDone && r.draftAssigneeId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && !r.draftDone && r.draftAssigneeId).length,
     [reels]
   );
   const checkingCount = useMemo(
-    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.editInstructions && r.cutDone && r.draftDone && !r.checkSubmitted && r.editorSecondaryId).length,
+    () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && r.draftDone && !r.checkSubmitted && r.editorSecondaryId).length,
     [reels]
   );
   // 左メニューの「動画下書き一覧」「クライアントの確認待ち」「投稿待ち」に表示する件数バッジ
