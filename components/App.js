@@ -3496,8 +3496,8 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
       if (sortOrder === "postPlanDateDesc") return (b.postPlanDate || "0000-00-00").localeCompare(a.postPlanDate || "0000-00-00");
       if (sortOrder === "registeredDesc") return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
       if (sortOrder === "registeredAsc") return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
-      // デフォルトは「動画を登録した順」（古い順）で表示する
-      return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
+      // デフォルトは「動画を登録した順」（新しい順）で表示する
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
     });
 
   const addReel = () => {
@@ -4939,6 +4939,19 @@ function ResearchPage({ clients, reels, setReels }) {
   );
 }
 
+// TasksPageの中で定義すると、TasksPageが再レンダリングされるたびに毎回新しい関数（＝別のコンポーネント）
+// として扱われてしまい、中身（修正依頼内容の入力欄など）が毎回アンマウントされて、文字入力のたびに
+// フォーカスが外れてしまう不具合の原因になる。そのため、ここ（コンポーネントの外）に定義しておく。
+const TaskCard = ({ title, icon: Icon, tone, count, children }) => (
+  <div className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
+    <div className="flex items-center justify-between mb-3">
+      <p className="text-sm font-bold flex items-center gap-1.5"><Icon size={15} color={tone} /> {title}</p>
+      <Badge tone="gray">{count}件</Badge>
+    </div>
+    <div className="space-y-2">{children}</div>
+  </div>
+);
+
 function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail, onGoClient, section, setCalendarEvents, hideHeader }) {
   // 解約中のクライアントは現在進行する作業がないため、絞り込みの選択肢には出さない
   const pickableClients = clients.filter(c => (c.contractStatus || "active") !== "cancelled");
@@ -5117,16 +5130,6 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
       .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth))
     : [];
   const selectedEditor = editors.find(u => u.id === editorFilter);
-
-  const TaskCard = ({ title, icon: Icon, tone, count, children }) => (
-    <div className="rounded-2xl p-4" style={{ background: "#fff", border: "1px solid #DEDACD" }}>
-      <div className="flex items-center justify-between mb-3">
-        <p className="text-sm font-bold flex items-center gap-1.5"><Icon size={15} color={tone} /> {title}</p>
-        <Badge tone="gray">{count}件</Badge>
-      </div>
-      <div className="space-y-2">{children}</div>
-    </div>
-  );
 
   const roleSummary = (r) => {
     const nameOf = (id) => (id === AI_STAFF_ID ? "AI社員" : users.find(u => u.id === id)?.name) || "未割当";
