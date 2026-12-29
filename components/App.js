@@ -9,7 +9,7 @@ import {
   Link2, Loader2, Camera, Scissors, MessageSquare, Send, Clock,
   CircleCheck, Circle, ArrowLeft, Building2, User, MapPin, Info, Copy,
   ClipboardList, MessageCircle, Megaphone, UserCheck, Image as ImageIcon,
-  DollarSign, LogOut, RefreshCw, Mic, Mail
+  DollarSign, LogOut, RefreshCw, Mic, Mail, AlertTriangle
 } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { fetchAll, upsertRow, deleteRow, bulkUpsert } from "@/lib/db";
@@ -45,6 +45,7 @@ const TASK_SUBSECTIONS = [
   { key: "needcheck", label: "③要チェック一覧" },
   { key: "checking", label: "チェック中一覧" },
   { key: "clientcheck", label: "クライアントの確認待ち" },
+  { key: "revision", label: "修正依頼一覧" },
   { key: "post", label: "④投稿待ち" },
   { key: "posted", label: "投稿完了一覧（直近1ヶ月）" },
 ];
@@ -669,6 +670,10 @@ const emptyChecklist = () => ({ c1: false, c2: false, c3: false, c4: false, c5: 
 
 const emptyReel = (clientId, ym) => ({
   id: uid("reel"), clientId, yearMonth: ym,
+  // 「◯月投稿用」＝この動画がどの月の投稿分なのかを表すフィールド。登録した月（yearMonth）や
+  // 実際の投稿予定日（postPlanDate）・投稿完了日（postedDate）とは別に管理する
+  postMonth: ym,
+  revisionRequested: false, revisionNote: "", revisionRequestedAt: null,
   assignedStaffId: "", shootUnitPay: "",
   cutUnitPay: "", draftUnitPay: "", checkUnitPay: "",
   rush: false,
@@ -1607,27 +1612,30 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
     return ev ? { startDate: ev.startDate || "", endDate: ev.endDate || "", startTime: ev.startTime || "", endTime: ev.endTime || "" } : { startDate: "", endDate: "", startTime: "", endTime: "" };
   };
   // ①カット・②初稿は、前の工程が完了してからでないと完了にできない
+  // （完了ボタンを押した時点ではまだ確定保存せず、draft側だけを更新する。実際にSupabaseへ保存するのは
+  // 　必ず「保存する」ボタンを押した時点にする。そのため、ここでの判定もreelではなくdraft＝今表示している
+  // 　（まだ保存されていないかもしれない）内容を基準にする）
   const canToggleCut = () => !!reel.cutEditorId;
   const canToggleDraft = () => !!reel.draftAssigneeId && !!reel.cutDone;
   const toggleCutDone = () => {
-    if (!reel.cutDone && !canToggleCut()) return;
-    const nextDone = !reel.cutDone;
+    if (!draft.cutDone && !canToggleCut()) return;
+    const nextDone = !draft.cutDone;
     const patch = { cutDone: nextDone };
     if (!nextDone) {
       patch.draftDone = false;
-      if (reel.completedStages >= 3) patch.completedStages = 2;
-    } else if (reel.draftDone) {
-      patch.completedStages = Math.max(reel.completedStages, 3);
+      if (draft.completedStages >= 3) patch.completedStages = 2;
+    } else if (draft.draftDone) {
+      patch.completedStages = Math.max(draft.completedStages, 3);
     }
-    update(patch);
+    set(patch);
   };
   const toggleDraftDone = () => {
-    if (!reel.draftDone && !canToggleDraft()) return;
-    const nextDone = !reel.draftDone;
+    if (!draft.draftDone && !canToggleDraft()) return;
+    const nextDone = !draft.draftDone;
     const patch = { draftDone: nextDone };
-    if (nextDone) patch.completedStages = Math.max(reel.completedStages, 3);
-    else if (reel.completedStages >= 3) patch.completedStages = 2;
-    update(patch);
+    if (nextDone) patch.completedStages = Math.max(draft.completedStages, 3);
+    else if (draft.completedStages >= 3) patch.completedStages = 2;
+    set(patch);
   };
   const [transcriptCleanError, setTranscriptCleanError] = useState("");
   const [showHistory, setShowHistory] = useState(false);
@@ -1644,7 +1652,6 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
 
   const [recording, setRecording] = useState(false);
   const [showVoiceInput, setShowVoiceInput] = useState(false);
-  const [showCheckDetail, setShowCheckDetail] = useState(false);
   const [showCaptionDetail, setShowCaptionDetail] = useState(false);
   const [showPostDetail, setShowPostDetail] = useState(false);
   const [showShootDetail, setShowShootDetail] = useState(false);
@@ -1877,20 +1884,11 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
   const applyHistoryCaption = (text) => set({ caption: text });
   const deleteHistoryCaption = (id) => set({ captionHistory: (draft.captionHistory || []).filter(h => h.id !== id) });
 
-  const toggleCheck = (key) => update({ checklist: { ...(reel.checklist || emptyChecklist()), [key]: !((reel.checklist || {})[key]) } });
-  const toggleCheckAll = () => {
-    const cur = reel.checklist || emptyChecklist();
-    const allChecked = CHECKLIST_ITEMS.every(item => cur[item.key]);
-    const next = { ...cur };
-    CHECKLIST_ITEMS.forEach(item => { next[item.key] = !allChecked; });
-    update({ checklist: next });
-  };
-  const setCheckMemo = (memo) => update({ checklist: { ...(reel.checklist || emptyChecklist()), memo } });
   const [checkSubmitError, setCheckSubmitError] = useState("");
   const submitCheck = () => {
-    if (reel.checkSubmitted) {
+    if (draft.checkSubmitted) {
       // すでに提出済みの場合は「チェック中」に戻す
-      update({ checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(reel.completedStages, 3), clientConfirmed: false, clientConfirmedAt: null });
+      set({ checkSubmitted: false, checkSubmittedAt: null, completedStages: Math.min(draft.completedStages, 3), clientConfirmed: false, clientConfirmedAt: null });
       return;
     }
     if (!canSubmitCheck(reel)) {
@@ -1902,10 +1900,14 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
       return;
     }
     setCheckSubmitError("");
-    update({ checkSubmitted: true, checkSubmittedAt: new Date().toISOString(), completedStages: Math.max(reel.completedStages, 4) });
+    set({ checkSubmitted: true, checkSubmittedAt: new Date().toISOString(), completedStages: Math.max(draft.completedStages, 4) });
   };
-  const checklist = reel.checklist || emptyChecklist();
-  const checkedCount = CHECKLIST_ITEMS.filter(i => checklist[i.key]).length;
+  // クライアントの確認完了（動画制作管理の画面からも直接切り替えられるようにする）
+  const toggleClientConfirmed = () => {
+    if (!draft.checkSubmitted) return;
+    const next = !draft.clientConfirmed;
+    set({ clientConfirmed: next, clientConfirmedAt: next ? new Date().toISOString() : null });
+  };
 
   useEffect(() => {
     if (!dirty) return;
@@ -1938,7 +1940,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
             <div className="flex items-center gap-1 flex-wrap mt-0.5">
               <p className="text-[11px] truncate leading-tight" style={{ color: "#8B897F" }}>{reel.editInstructions || "編集指示未入力"}</p>
               <DeadlineBadges reel={reel} />
-              <Pipeline compact completedStages={reel.completedStages} onAdvance={null} onRegress={null} />
+              <Pipeline compact completedStages={draft.completedStages} onAdvance={null} onRegress={null} />
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
@@ -1952,10 +1954,10 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
 
         <div className="rounded-lg mt-1 p-1 flex items-center gap-0.5 flex-wrap" style={{ background: "#F4F2EA" }}>
           {[
-            { label: "①カット", assigneeId: reel.cutEditorId, done: reel.cutDone, toggle: toggleCutDone, canToggle: reel.cutDone || canToggleCut() },
-            { label: "②初稿", assigneeId: reel.draftAssigneeId, done: reel.draftDone, toggle: toggleDraftDone, canToggle: reel.draftDone || canToggleDraft() },
-            { label: "③チェック", assigneeId: reel.editorSecondaryId, done: reel.checkSubmitted, toggle: submitCheck, canToggle: reel.checkSubmitted || canSubmitCheck(reel) },
-            { label: "④投稿", readOnly: true, done: reel.completedStages >= 5, assigneeId: reel.postAssigneeId, extra: reel.completedStages >= 5 && reel.postedDate ? reel.postedDate : "" },
+            { label: "①カット", assigneeId: reel.cutEditorId, done: draft.cutDone, toggle: toggleCutDone, canToggle: draft.cutDone || canToggleCut() },
+            { label: "②初稿", assigneeId: reel.draftAssigneeId, done: draft.draftDone, toggle: toggleDraftDone, canToggle: draft.draftDone || canToggleDraft() },
+            { label: "③チェック", assigneeId: reel.editorSecondaryId, done: draft.checkSubmitted, toggle: submitCheck, canToggle: draft.checkSubmitted || canSubmitCheck(reel) },
+            { label: "④投稿", readOnly: true, done: draft.completedStages >= 5, assigneeId: reel.postAssigneeId, extra: draft.completedStages >= 5 && draft.postedDate ? draft.postedDate : "" },
           ].map((t, i, arr) => {
             const person = users.find(u => u.id === t.assigneeId) || (t.assigneeId === AI_STAFF_ID ? { name: "AI社員" } : null);
             const tone = t.done ? "teal" : person ? "amber" : "gray";
@@ -2099,6 +2101,9 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
             </Field>
             <Field label="チェック提出期限"><TextInput type="date" value={draft.deadline || ""} onChange={e => set({ deadline: e.target.value })} disabled={!canEdit} /></Field>
             <Field label="投稿予定日"><TextInput type="date" value={draft.postPlanDate || ""} onChange={e => set({ postPlanDate: e.target.value })} disabled={!canEdit} /></Field>
+            <Field label="◯月投稿用（登録月とは別に、何月の投稿分かを管理します）">
+              <input type="month" value={draft.postMonth || ""} onChange={e => set({ postMonth: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, width: 160 }} />
+            </Field>
           </div>
 
           <div className="rounded-xl p-3 my-2" style={{ background: "#fff", border: "1px solid #EFEDE4" }}>
@@ -2108,26 +2113,26 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
               className="w-full flex items-center justify-between mb-2"
             >
               <p className="text-xs font-bold flex items-center gap-1.5"><Camera size={13} color="#854F0B" /> 撮影・編集指示</p>
-              {reel.completedStages >= 2 && (
+              {draft.completedStages >= 2 && (
                 <span className="flex items-center gap-1.5">
                   <Badge tone="teal">編集指示完了</Badge>
-                  <ChevronRight size={13} color="#854F0B" style={{ transform: (showShootDetail || reel.completedStages < 2) ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
+                  <ChevronRight size={13} color="#854F0B" style={{ transform: (showShootDetail || draft.completedStages < 2) ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
                 </span>
               )}
             </button>
-            {reel.completedStages >= 2 && !showShootDetail && (
+            {draft.completedStages >= 2 && !showShootDetail && (
               <div className="text-xs mb-1" style={{ color: "#8B897F" }}>
                 <p>担当撮影者：{shooters.find(u => u.id === reel.assignedStaffId)?.name || "未割当"}</p>
                 <p className="mt-0.5 font-semibold" style={{ color: "#5F5E5A" }}>編集指示：</p>
-                <p className="whitespace-pre-wrap line-clamp-3" style={{ color: "#16171B", lineHeight: 1.6 }}>{reel.editInstructions || "未入力"}</p>
-                {reel.referenceVideoUrl && (
-                  <a href={reel.referenceVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
+                <p className="whitespace-pre-wrap line-clamp-3" style={{ color: "#16171B", lineHeight: 1.6 }}>{draft.editInstructions || "未入力"}</p>
+                {draft.referenceVideoUrl && (
+                  <a href={draft.referenceVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-1 mt-1 text-[11px] font-semibold px-2 py-1 rounded-lg" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
                     <Link2 size={11} /> 参考動画を見る
                   </a>
                 )}
               </div>
             )}
-            {(showShootDetail || reel.completedStages < 2) && (
+            {(showShootDetail || draft.completedStages < 2) && (
             <>
             <Field label="担当撮影者">
               <select value={reel.assignedStaffId || ""} onChange={e => update({ assignedStaffId: e.target.value })} disabled={!canEdit} className={inputCls} style={inputStyle}>
@@ -2142,21 +2147,21 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 <div className="flex justify-end mt-1.5">
                   <button
                     type="button"
-                    onClick={() => update({ completedStages: reel.completedStages >= 1 ? Math.min(reel.completedStages, 0) : Math.max(reel.completedStages, 1) })}
+                    onClick={() => set({ completedStages: draft.completedStages >= 1 ? Math.min(draft.completedStages, 0) : Math.max(draft.completedStages, 1) })}
                     className="text-xs px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 font-semibold"
-                    style={{ background: reel.completedStages >= 1 ? "#0E90B8" : "#D6248A" }}
+                    style={{ background: draft.completedStages >= 1 ? "#0E90B8" : "#D6248A" }}
                     title="撮影完了の切り替え"
                   >
-                    {reel.completedStages >= 1 ? <CircleCheck size={14} /> : <Circle size={14} />} {reel.completedStages >= 1 ? "完了" : "未完了（クリックで完了）"}
+                    {draft.completedStages >= 1 ? <CircleCheck size={14} /> : <Circle size={14} />} {draft.completedStages >= 1 ? "完了" : "未完了（クリックで完了）"}
                   </button>
                 </div>
               )}
             </Field>
             <Field label="編集指示">
-              {reel.completedStages >= 2 ? (
+              {draft.completedStages >= 2 ? (
                 // 編集指示が確定した後は、編集する人が読みやすいように、折り返しを保ったまま整形して表示する
                 <div className="text-sm whitespace-pre-wrap rounded-lg p-2.5" style={{ background: "#FAF8F3", color: "#16171B", lineHeight: 1.7, border: "1px solid #EFEDE4" }}>
-                  {reel.editInstructions || "未入力"}
+                  {draft.editInstructions || "未入力"}
                 </div>
               ) : (
                 <div className="flex items-start gap-1">
@@ -2170,7 +2175,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                   />
                 </div>
               )}
-              {canEdit && reel.completedStages < 2 && pastInstructions && pastInstructions.length > 0 && (
+              {canEdit && draft.completedStages < 2 && pastInstructions && pastInstructions.length > 0 && (
                 <select
                   value=""
                   onChange={e => { if (e.target.value) set({ editInstructions: e.target.value }); }}
@@ -2185,18 +2190,18 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
               )}
               {canEdit && (
                 <div className="flex justify-end mt-1">
-                  {reel.completedStages < 2 ? (
+                  {draft.completedStages < 2 ? (
                     <button
-                      onClick={() => update({ completedStages: Math.max(reel.completedStages, 2), editInstructions: draft.editInstructions })}
+                      onClick={() => set({ completedStages: Math.max(draft.completedStages, 2), editInstructions: draft.editInstructions })}
                       disabled={!draft.editInstructions?.trim()}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white disabled:opacity-40"
                       style={{ background: "#D6248A" }}
                     >
                       編集指示をする
                     </button>
-                  ) : reel.completedStages === 2 ? (
+                  ) : draft.completedStages === 2 ? (
                     <button
-                      onClick={() => update({ completedStages: 1 })}
+                      onClick={() => set({ completedStages: 1 })}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1"
                       style={{ background: "#0E90B8" }}
                     >
@@ -2232,7 +2237,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
             <div className="space-y-2">
               {(() => {
                 const sched = roleSchedule.cut || savedRoleSchedule("cut");
-                const done = !!reel.cutDone;
+                const done = !!draft.cutDone;
                 const canToggle = canToggleCut();
                 return (
                   <div className="rounded-lg p-2" style={{ background: "#fff", border: done ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
@@ -2450,7 +2455,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 );
               })()}
 
-              <div className="rounded-lg p-2" style={{ background: "#fff", border: reel.checkSubmitted ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
+              <div className="rounded-lg p-2" style={{ background: "#fff", border: draft.checkSubmitted ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>③チェック担当</span>
                   <select value={reel.editorSecondaryId || ""} onChange={e => update({ editorSecondaryId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
@@ -2499,7 +2504,7 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 {(reel.videoFormat || "fixed") === "creative" && (
                   <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
                     <Field label="尺区分（クリエイティブ・チェック完了前に判定して選択してください）">
-                      <select value={reel.creativeTier || ""} onChange={e => update({ creativeTier: e.target.value })} disabled={!canEdit || reel.checkSubmitted} className={inputCls} style={inputStyle}>
+                      <select value={reel.creativeTier || ""} onChange={e => update({ creativeTier: e.target.value })} disabled={!canEdit || draft.checkSubmitted} className={inputCls} style={inputStyle}>
                         <option value="">未判定</option>
                         {CREATIVE_TIER_OPTIONS.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
                       </select>
@@ -2509,35 +2514,22 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                 <div className="flex justify-end mt-1.5">
                   <button
                     type="button"
-                    disabled={!canEdit || (!reel.checkSubmitted && !canSubmitCheck(reel))}
-                    title={!reel.checkSubmitted && !canSubmitCheck(reel) ? (!reel.editorSecondaryId ? "チェック担当者を選択してください" : ((reel.videoFormat || "fixed") === "creative" && !reel.creativeTier) ? "クリエイティブの尺区分（A／B／C）を選択してください" : "①カット・②初稿が完了してから提出できます") : "クリックで完了・未完了を切り替え"}
+                    disabled={!canEdit || (!draft.checkSubmitted && !canSubmitCheck(reel))}
+                    title={!draft.checkSubmitted && !canSubmitCheck(reel) ? (!reel.editorSecondaryId ? "チェック担当者を選択してください" : ((reel.videoFormat || "fixed") === "creative" && !reel.creativeTier) ? "クリエイティブの尺区分（A／B／C）を選択してください" : "①カット・②初稿が完了してから提出できます") : "クリックで完了・未完了を切り替え"}
                     onClick={submitCheck}
                     className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                    style={{ background: reel.checkSubmitted ? "#0E90B8" : "#D6248A" }}
+                    style={{ background: draft.checkSubmitted ? "#0E90B8" : "#D6248A" }}
                   >
-                    {reel.checkSubmitted ? <CircleCheck size={14} /> : <Circle size={14} />} {reel.checkSubmitted ? "完了済み" : "未完了（クリックで完了）"}
+                    {draft.checkSubmitted ? <CircleCheck size={14} /> : <Circle size={14} />} {draft.checkSubmitted ? "完了済み" : "未完了（クリックで完了）"}
                   </button>
                 </div>
                 {checkSubmitError && <p className="text-xs mt-1 text-right" style={{ color: "#A32D2D" }}>{checkSubmitError}</p>}
                 <div className="mt-2 pt-2" style={{ borderTop: "1px dashed #EFEDE4" }}>
-                  <button onClick={() => setShowCheckDetail(s => !s)} className="w-full flex items-center justify-between">
-                    <span className="text-[11px] font-semibold flex items-center gap-1.5" style={{ color: "#0E90B8" }}><ClipboardList size={12} /> チェック詳細（チェック済み {checkedCount}/{CHECKLIST_ITEMS.length}）</span>
-                    <ChevronRight size={13} color="#0E90B8" style={{ transform: showCheckDetail ? "rotate(90deg)" : "none", transition: "transform .15s" }} />
-                  </button>
-                  {showCheckDetail && (
-                  <>
-                  <div className="space-y-1.5 mt-1.5">
-                    <label className="flex items-start gap-2 text-xs font-semibold cursor-pointer pb-1 mb-0.5" style={{ borderBottom: "1px dashed #EFEDE4", color: "#0E90B8" }}>
-                      <input type="checkbox" checked={CHECKLIST_ITEMS.every(item => checklist[item.key])} onChange={() => canEdit && toggleCheckAll()} disabled={!canEdit} className="mt-0.5" />
-                      <span>すべて選択</span>
-                    </label>
-                    {CHECKLIST_ITEMS.map((item, i) => (
-                      <label key={item.key} className="flex items-start gap-2 text-xs cursor-pointer">
-                        <input type="checkbox" checked={!!checklist[item.key]} onChange={() => canEdit && toggleCheck(item.key)} disabled={!canEdit} className="mt-0.5" />
-                        <span>{i + 1}. {item.label}</span>
-                      </label>
-                    ))}
-                  </div>
+                  <Field label="修正依頼内容（クライアント確認待ちで「修正有り」になった場合に表示されます）">
+                    <div className="text-sm whitespace-pre-wrap rounded-lg p-2.5" style={{ background: draft.revisionRequested ? "#FBE4F1" : "#FAF8F3", color: draft.revisionRequested ? "#96185E" : "#8B897F", lineHeight: 1.7, border: draft.revisionRequested ? "1px solid #F2A8D2" : "1px solid #EFEDE4" }}>
+                      {draft.revisionNote || "修正依頼はありません"}
+                    </div>
+                  </Field>
                   <Field label={`コメント・申し送り（${assigneeNote(reel.editorSecondaryId)}）`}>
                     <div className="flex items-start gap-1">
                       <TextArea rows={2} value={draft.checkComment || ""} onChange={e => set({ checkComment: e.target.value })} disabled={!canEdit} placeholder="意図・注意点・引き継ぎ事項など" />
@@ -2550,12 +2542,34 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                       />
                     </div>
                   </Field>
-                  </>
-                  )}
                 </div>
               </div>
 
-              <div className="rounded-lg p-2" style={{ background: "#fff", border: reel.completedStages >= 5 ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
+              <div className="rounded-lg p-2" style={{ background: "#fff", border: draft.clientConfirmed ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold shrink-0" style={{ color: "#5F5E5A" }}>クライアントの確認</span>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      disabled={!draft.checkSubmitted}
+                      title={!draft.checkSubmitted ? "③チェックが完了してから確認完了にできます" : draft.clientConfirmed ? "もう一度押すと確認待ちに戻せます" : "クリックで確認完了に切り替え"}
+                      onClick={toggleClientConfirmed}
+                      className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
+                      style={{ background: draft.clientConfirmed ? "#0E90B8" : "#D6248A" }}
+                    >
+                      {draft.clientConfirmed ? <CircleCheck size={14} /> : <Circle size={14} />} {draft.clientConfirmed ? "確認完了" : "確認待ち（クリックで確認完了）"}
+                    </button>
+                  )}
+                </div>
+                {!draft.checkSubmitted && (
+                  <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>③チェックが完了してからクライアント確認に進めます</p>
+                )}
+                {draft.revisionRequested && (
+                  <p className="text-[11px] mt-1" style={{ color: "#96185E" }}>修正依頼があります。「クライアントの確認待ち」一覧または「修正依頼一覧」から対応してください。</p>
+                )}
+              </div>
+
+              <div className="rounded-lg p-2" style={{ background: "#fff", border: draft.completedStages >= 5 ? "1px solid #0E90B8" : "1px solid #EFEDE4" }}>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-semibold shrink-0" style={{ width: 96, color: "#5F5E5A" }}>④投稿担当</span>
                   <select value={reel.postAssigneeId || ""} onChange={e => update({ postAssigneeId: e.target.value })} disabled={!canEdit} className={inputCls} style={{ ...inputStyle, flex: 1, minWidth: 120 }}>
@@ -2563,20 +2577,20 @@ function ReelCard({ reel, client, users, calendarEvents, setCalendarEvents, onCh
                     {snsStaff.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
                   </select>
                 </div>
-                {!reel.clientConfirmed && (
-                  <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>{reel.checkSubmitted ? "クライアントの確認が完了すると投稿完了にできます" : "③チェックが完了してから投稿準備に進めます"}</p>
+                {!draft.clientConfirmed && (
+                  <p className="text-[11px] mt-1" style={{ color: "#A9A79C" }}>{draft.checkSubmitted ? "クライアントの確認が完了すると投稿完了にできます" : "③チェックが完了してから投稿準備に進めます"}</p>
                 )}
                 {canEdit && (
                   <div className="flex justify-end mt-1.5">
                     <button
                       type="button"
-                      disabled={reel.completedStages < 5 && !(reel.clientConfirmed && reel.postAssigneeId)}
-                      title={reel.completedStages >= 5 ? "もう一度押すと未投稿に戻せます" : !reel.clientConfirmed ? "クライアントの確認が完了してから投稿完了にできます" : !reel.postAssigneeId ? "④投稿担当を選択してから投稿完了にできます" : "クリックで完了・未完了を切り替え"}
-                      onClick={() => update({ postedDate: draft.postedDate || new Date().toISOString().slice(0, 10), completedStages: reel.completedStages >= 5 ? 4 : 5 })}
+                      disabled={draft.completedStages < 5 && !(draft.clientConfirmed && reel.postAssigneeId)}
+                      title={draft.completedStages >= 5 ? "もう一度押すと未投稿に戻せます" : !draft.clientConfirmed ? "クライアントの確認が完了してから投稿完了にできます" : !reel.postAssigneeId ? "④投稿担当を選択してから投稿完了にできます" : "クリックで完了・未完了を切り替え"}
+                      onClick={() => set({ postedDate: draft.postedDate || new Date().toISOString().slice(0, 10), completedStages: draft.completedStages >= 5 ? 4 : 5 })}
                       className="text-xs font-semibold px-3 py-1.5 rounded-lg text-white flex items-center gap-1.5 shrink-0 disabled:opacity-40"
-                      style={{ background: reel.completedStages >= 5 ? "#0E90B8" : "#D6248A" }}
+                      style={{ background: draft.completedStages >= 5 ? "#0E90B8" : "#D6248A" }}
                     >
-                      {reel.completedStages >= 5 ? <CircleCheck size={14} /> : <Circle size={14} />} {reel.completedStages >= 5 ? `完了（${reel.postedDate || "日付未設定"}）` : "未完了（クリックで完了）"}
+                      {draft.completedStages >= 5 ? <CircleCheck size={14} /> : <Circle size={14} />} {draft.completedStages >= 5 ? `完了（${draft.postedDate || "日付未設定"}）` : "未完了（クリックで完了）"}
                     </button>
                   </div>
                 )}
@@ -2666,6 +2680,7 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
     editorSecondaryId: "", postAssigneeId: "",
     videoFormat: "fixed",
     registeredDate: new Date().toISOString().slice(0, 10),
+    postMonth: ym || currentYearMonth(),
   });
   const setF = (patch) => setForm(f => ({ ...f, ...patch }));
   const [dupSource, setDupSource] = useState("");
@@ -2856,6 +2871,9 @@ function NewReelModal({ clients, initialClientId, ym, users, allReels, onCreate,
             <Field label="登録日">
               <TextInput type="date" value={form.registeredDate || new Date().toISOString().slice(0, 10)} onChange={e => setForm(f => ({ ...f, registeredDate: e.target.value }))} style={{ width: 160 }} />
             </Field>
+            <Field label="◯月投稿用（この動画がどの月の投稿分かを指定します・登録日の月とは別に管理されます）">
+              <input type="month" value={form.postMonth || ym} onChange={e => setForm(f => ({ ...f, postMonth: e.target.value }))} className={inputCls} style={{ ...inputStyle, width: 160 }} />
+            </Field>
             <Field label="テーマ"><TextInput value={form.theme} onChange={e => setForm(f => ({ ...f, theme: e.target.value }))} placeholder="今月のリールテーマ" /></Field>
             <Field label="動画タイプ">
               <div className="flex items-center gap-2 flex-wrap">
@@ -3041,6 +3059,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
   const client = clients.find(c => c.id === clientId);
   const shooters = users.filter(u => (u.roles || []).includes("shooter"));
   const [registeredDate, setRegisteredDate] = useState(toLocalDateStr(new Date()));
+  const [postMonth, setPostMonth] = useState(toLocalDateStr(new Date()).slice(0, 7));
   const [commonShooterId, setCommonShooterId] = useState("");
   const [commonDeadline, setCommonDeadline] = useState("");
   const [commonInstructions, setCommonInstructions] = useState("");
@@ -3086,6 +3105,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
     setCommonShooterId(""); setCommonDeadline(""); setCommonInstructions("");
     setCommonCutToAI(false); setCommonDraftToAI(false); setCommonVideoFormat("");
     setAutoPostCount(MAX_BULK_REELS); setAutoPostFirstDate("");
+    setPostMonth(toLocalDateStr(new Date()).slice(0, 7));
   };
 
   // 「月の投稿本数」の選択に合わせて、入力欄の行数そのものを増減させる（例：6本を選べば入力欄は6箇所だけ表示）。
@@ -3172,6 +3192,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
         referenceVideoUrl: r.referenceVideoUrl,
         deadline: r.deadline || commonDeadline,
         postPlanDate: r.postPlanDate,
+        postMonth: postMonth || ym,
         rush: r.rush,
         assignedStaffId: commonShooterId,
         cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
@@ -3205,6 +3226,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
       referenceVideoUrl: r.referenceVideoUrl,
       deadline: r.deadline || commonDeadline,
       postPlanDate: r.postPlanDate,
+      postMonth: postMonth || registeredDate.slice(0, 7),
       rush: r.rush,
       assignedStaffId: commonShooterId,
       cutEditorId: r.cutToAI ? AI_STAFF_ID : "",
@@ -3247,6 +3269,9 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
           </Field>
           <Field label="登録日">
             <TextInput type="date" value={registeredDate} onChange={e => setRegisteredDate(e.target.value)} />
+          </Field>
+          <Field label="◯月投稿用（全行共通・登録日の月とは別に管理されます）">
+            <input type="month" value={postMonth} onChange={e => setPostMonth(e.target.value)} className={inputCls} style={inputStyle} />
           </Field>
         </div>
 
@@ -3406,6 +3431,7 @@ function BulkNewReelPage({ clients, reels, setReels, users, onGoReels, onGoReelD
 function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalendarEvents, currentUser, focusClientId, focusReelId, onDirtyChange, onSaveDrafts, onGoDrafts }) {
   const [clientId, setClientId] = useState(focusClientId || "__all__");
   const [ym, setYm] = useState(currentYearMonth());
+  const [postMonthFilter, setPostMonthFilter] = useState("");
   const [staffFilter, setStaffFilter] = useState("");
   const [stageFilter, setStageFilter] = useState("");
   const [editorFilter, setEditorFilter] = useState("");
@@ -3451,6 +3477,7 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
       return c ? (c.contractStatus || "active") === contractStatusFilter : true;
     })
     .filter(r => showAllMonths || r.yearMonth === ym)
+    .filter(r => !postMonthFilter || r.postMonth === postMonthFilter)
     .filter(r => !staffFilter || r.assignedStaffId === staffFilter)
     .filter(r => !stageFilter || STAGE_FILTER_OPTIONS.find(o => o.key === stageFilter)?.test(r))
     .filter(r => !editorFilter || r.cutEditorId === editorFilter || r.draftAssigneeId === editorFilter || r.editorSecondaryId === editorFilter)
@@ -3469,7 +3496,8 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
       if (sortOrder === "postPlanDateDesc") return (b.postPlanDate || "0000-00-00").localeCompare(a.postPlanDate || "0000-00-00");
       if (sortOrder === "registeredDesc") return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
       if (sortOrder === "registeredAsc") return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
-      return b.yearMonth.localeCompare(a.yearMonth);
+      // デフォルトは「動画を登録した順」（古い順）で表示する
+      return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
     });
 
   const addReel = () => {
@@ -3527,10 +3555,21 @@ function ReelsPage({ clients, reels, setReels, users, calendarEvents, setCalenda
             else { setShowAllMonths(false); setYm(e.target.value); }
           }}
           className={inputCls}
-          style={{ ...inputStyle, width: 180 }}
+          style={{ ...inputStyle, width: 190 }}
+          title="登録月で絞り込み"
         >
-          <option value="__all__">すべての動画（月別）</option>
-          {fiscalMonths.map(m => <option key={m} value={m}>{monthLabel(m)}</option>)}
+          <option value="__all__">登録月（すべて）</option>
+          {fiscalMonths.map(m => <option key={m} value={m}>登録月：{monthLabel(m)}</option>)}
+        </select>
+        <select
+          value={postMonthFilter}
+          onChange={e => setPostMonthFilter(e.target.value)}
+          className={inputCls}
+          style={{ ...inputStyle, width: 190 }}
+          title="◯月投稿用で絞り込み"
+        >
+          <option value="">◯月投稿用（すべて）</option>
+          {fiscalMonths.map(m => <option key={m} value={m}>{monthLabel(m)}投稿用</option>)}
         </select>
         <select value={staffFilter} onChange={e => setStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 180 }}>
           <option value="">担当撮影者（全員）</option>
@@ -4960,7 +4999,7 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   // それは「編集指示待ち」側で別途カウントしている）。
   const activeReels = reels.filter(r => r.completedStages >= 2 && r.completedStages < 5);
 
-  const shootItems = reels.filter(r => r.completedStages === 0)
+  const shootItems = reels.filter(r => r.completedStages === 0 && reelMatchesTaskFilter(r))
     .sort((a, b) => a.yearMonth.localeCompare(b.yearMonth));
 
   // 編集指示待ち：撮影は完了したが、編集指示（クライアントからの動画依頼内容）がまだ入力されていない動画
@@ -5005,8 +5044,13 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const editingList = draftWaitList.filter(r => r.draftAssigneeId);
 
   // クライアントの確認待ち：③チェックは完了したが、クライアントの確認がまだの動画
-  const clientCheckWaitList = reels.filter(r => r.checkSubmitted && !r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
+  // （修正依頼が出されたものは「修正依頼一覧」に移るため、ここには含めない）
+  const clientCheckWaitList = reels.filter(r => r.checkSubmitted && !r.clientConfirmed && !r.revisionRequested && r.completedStages < 5 && reelMatchesTaskFilter(r))
     .sort((a, b) => (a.deadline || "9999-99-99").localeCompare(b.deadline || "9999-99-99"));
+
+  // 修正依頼一覧：クライアントから「修正有り」の連絡があった動画
+  const revisionList = reels.filter(r => r.revisionRequested && !r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
+    .sort((a, b) => new Date(b.revisionRequestedAt || 0) - new Date(a.revisionRequestedAt || 0));
 
   // ④投稿待ち：クライアントの確認は完了しているが、まだ投稿されていない動画
   const postWaitList = reels.filter(r => r.clientConfirmed && r.completedStages < 5 && reelMatchesTaskFilter(r))
@@ -5040,6 +5084,17 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
   const isPendingConfirm = (reelId, action) => !!pendingConfirm[confirmKey(reelId, action)];
   const confirmClientCheck = (r) => {
     setReels(prev => prev.map(x => x.id === r.id ? { ...x, clientConfirmed: true, clientConfirmedAt: new Date().toISOString() } : x));
+  };
+  // クライアントから修正依頼があった場合：動画を「修正依頼一覧」に移す
+  const [revisionNoteDrafts, setRevisionNoteDrafts] = useState({});
+  const requestRevision = (r) => {
+    const note = (revisionNoteDrafts[r.id] || "").trim();
+    setReels(prev => prev.map(x => x.id === r.id ? { ...x, revisionRequested: true, revisionNote: note, revisionRequestedAt: new Date().toISOString() } : x));
+    setRevisionNoteDrafts(prev => { const next = { ...prev }; delete next[r.id]; return next; });
+  };
+  // 修正依頼一覧から「確認完了」：クライアントが修正内容に納得し、投稿待ちへ進める
+  const confirmRevisionDone = (r) => {
+    setReels(prev => prev.map(x => x.id === r.id ? { ...x, clientConfirmed: true, clientConfirmedAt: new Date().toISOString(), revisionRequested: false } : x));
   };
   const copyCaption = async (r) => {
     try {
@@ -5160,9 +5215,9 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
       </div>
       )}
 
-      {(showAll || ["cut", "draft", "check", "clientcheck", "post"].includes(section)) && (
+      {(showAll || ["shoot", "edit_instructions", "cut", "draft", "check", "cutincomplete", "cutting", "draftincomplete", "editing", "needcheck", "checking", "clientcheck", "revision", "post"].includes(section)) && (
         <div className="flex items-center gap-2 mb-4 flex-wrap">
-          <span className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>①〜④の絞り込み：</span>
+          <span className="text-xs font-semibold" style={{ color: "#5F5E5A" }}>スタッフ・クライアントの絞り込み：</span>
           <select value={taskStaffFilter} onChange={e => setTaskStaffFilter(e.target.value)} className={inputCls} style={{ ...inputStyle, width: 160 }}>
             <option value="">スタッフ（全員）</option>
             {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
@@ -5393,26 +5448,72 @@ function TasksPage({ clients, reels, setReels, users, onGoReels, onGoReelDetail,
           {clientCheckWaitList.map(r => {
             const c = clients.find(x => x.id === r.clientId);
             const pending = isPendingConfirm(r.id, "clientConfirm");
+            const pendingRevision = isPendingConfirm(r.id, "revisionRequest");
             return (
-              <div key={r.id} className="rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2 flex-wrap" style={{ background: "#FAF8F3" }}>
-                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left flex items-center gap-1.5 min-w-0 flex-1">
+              <div key={r.id} className="rounded-lg px-2.5 py-1.5" style={{ background: "#FAF8F3" }}>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="text-left flex items-center gap-1.5 min-w-0 flex-1">
+                    <span className="min-w-0">
+                      <span className="block truncate" style={{ fontSize: 9, color: "#A9A79C" }}>{c?.companyName}</span>
+                      <span className="block font-semibold text-xs truncate">{r.theme || "テーマ未設定"}</span>
+                    </span>
+                    {r.finalVideoUrl && (
+                      <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
+                        <Link2 size={10} /> 完成動画
+                      </a>
+                    )}
+                  </button>
+                  <button
+                    onClick={() => handleDoubleTap(r.id, "revisionRequest", () => requestRevision(r))}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 shrink-0"
+                    style={{ background: pendingRevision ? "#A32D2D" : "#F6934B" }}
+                  >
+                    <AlertTriangle size={11} /> {pendingRevision ? "もう一度押して確定" : "修正有り"}
+                  </button>
+                  <TextInput
+                    value={revisionNoteDrafts[r.id] || ""}
+                    onChange={e => setRevisionNoteDrafts(prev => ({ ...prev, [r.id]: e.target.value }))}
+                    placeholder="修正依頼内容を入力してから「修正有り」を押してください"
+                    style={{ width: 220, fontSize: 11 }}
+                  />
+                  <button
+                    onClick={() => handleDoubleTap(r.id, "clientConfirm", () => confirmClientCheck(r))}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 shrink-0"
+                    style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
+                  >
+                    <CircleCheck size={11} /> {pending ? "もう一度押して確定" : "確認完了"}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </TaskCard>
+        )}
+
+        {(showAll || section === "revision") && (
+        <TaskCard title="修正依頼一覧" icon={AlertTriangle} tone="#F6934B" count={revisionList.length}>
+          {revisionList.length === 0 && <p className="text-xs" style={{ color: "#8B897F" }}>修正依頼のある動画はありません。</p>}
+          {revisionList.map(r => {
+            const c = clients.find(x => x.id === r.clientId);
+            const pending = isPendingConfirm(r.id, "revisionConfirm");
+            return (
+              <div key={r.id} className="rounded-lg px-2.5 py-1.5" style={{ background: "#FBE4F1" }}>
+                <button onClick={() => onGoReelDetail(r.clientId, r.id)} className="w-full text-left flex items-center gap-1.5 min-w-0">
                   <span className="min-w-0">
                     <span className="block truncate" style={{ fontSize: 9, color: "#A9A79C" }}>{c?.companyName}</span>
                     <span className="block font-semibold text-xs truncate">{r.theme || "テーマ未設定"}</span>
                   </span>
-                  {r.finalVideoUrl && (
-                    <a href={r.finalVideoUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0" style={{ background: "#F1E9FB", color: "#6B3FA0" }}>
-                      <Link2 size={10} /> 完成動画
-                    </a>
-                  )}
                 </button>
-                <button
-                  onClick={() => handleDoubleTap(r.id, "clientConfirm", () => confirmClientCheck(r))}
-                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 shrink-0"
-                  style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
-                >
-                  <CircleCheck size={11} /> {pending ? "もう一度押して確定" : "確認完了"}
-                </button>
+                <p className="text-xs whitespace-pre-wrap mt-1 rounded-lg p-2" style={{ background: "#fff", color: "#96185E", lineHeight: 1.6 }}>{r.revisionNote || "（修正内容の記載なし）"}</p>
+                <div className="flex justify-end mt-1">
+                  <button
+                    onClick={() => handleDoubleTap(r.id, "revisionConfirm", () => confirmRevisionDone(r))}
+                    className="text-[11px] font-semibold px-2.5 py-1 rounded-lg text-white flex items-center gap-1 shrink-0"
+                    style={{ background: pending ? "#A32D2D" : "#0E6B57" }}
+                  >
+                    <CircleCheck size={11} /> {pending ? "もう一度押して確定" : "確認完了"}
+                  </button>
+                </div>
               </div>
             );
           })}
@@ -7822,10 +7923,14 @@ function AppInner() {
     () => reels.filter(r => r.completedStages >= 2 && r.completedStages < 5 && r.cutDone && r.draftDone && !r.checkSubmitted && r.editorSecondaryId).length,
     [reels]
   );
-  // 左メニューの「動画下書き一覧」「クライアントの確認待ち」「投稿待ち」に表示する件数バッジ
+  // 左メニューの「動画下書き一覧」「クライアントの確認待ち」「修正依頼一覧」「投稿待ち」に表示する件数バッジ
   const reelDraftsCount = useMemo(() => reelDrafts.length, [reelDrafts]);
   const clientCheckWaitCount = useMemo(
-    () => reels.filter(r => r.checkSubmitted && !r.clientConfirmed && r.completedStages < 5).length,
+    () => reels.filter(r => r.checkSubmitted && !r.clientConfirmed && !r.revisionRequested && r.completedStages < 5).length,
+    [reels]
+  );
+  const revisionCount = useMemo(
+    () => reels.filter(r => r.revisionRequested && !r.clientConfirmed && r.completedStages < 5).length,
     [reels]
   );
   const postWaitCount = useMemo(
@@ -7849,6 +7954,7 @@ function AppInner() {
       { key: "needcheck", label: "③要チェック一覧", icon: ClipboardList, roles: ["admin", "editor", "shooter", "designer"], count: needCheckCount },
       { key: "checking", label: "チェック中一覧", icon: Loader2, roles: ["admin", "editor", "shooter", "designer"], count: checkingCount },
       { key: "clientcheckwait", label: "クライアントの確認待ち", icon: Eye, roles: ["admin", "editor", "shooter", "designer"], count: clientCheckWaitCount },
+      { key: "revisionlist", label: "修正依頼一覧", icon: AlertTriangle, roles: ["admin", "editor", "shooter", "designer"], count: revisionCount },
       { key: "postwait", label: "投稿待ち", icon: Send, roles: ["admin", "editor", "shooter", "designer"], count: postWaitCount },
       { key: "research", label: "リサーチ・企画", icon: Sparkles, roles: ["admin", "editor", "shooter", "designer"] },
       { key: "myperformance", label: "自分の実績", icon: Wallet, roles: ["admin", "editor", "shooter", "designer", "director", "sns"] },
@@ -7857,7 +7963,7 @@ function AppInner() {
       { key: "users", label: "メンバー管理", icon: UserCog, roles: ["admin"] },
     ];
     return base.filter(i => !currentUser || i.roles.some(r => (currentUser.roles || []).includes(r)));
-  }, [currentUser, shootWaitCount, editInstructionsCount, cutIncompleteCount, cuttingCount, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, postWaitCount]);
+  }, [currentUser, shootWaitCount, editInstructionsCount, cutIncompleteCount, cuttingCount, draftIncompleteCount, needCheckCount, editingCount, checkingCount, reelDraftsCount, clientCheckWaitCount, revisionCount, postWaitCount]);
 
   if (!authChecked) {
     return <div className="min-h-screen flex items-center justify-center" style={{ background: "#16171B" }}><Loader2 className="animate-spin" color="#fff" /></div>;
@@ -7907,6 +8013,7 @@ function AppInner() {
       case "needcheck": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="needcheck" setCalendarEvents={setCalendarEvents} />;
       case "checking": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="checking" setCalendarEvents={setCalendarEvents} />;
       case "clientcheckwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="clientcheck" setCalendarEvents={setCalendarEvents} />;
+      case "revisionlist": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="revision" setCalendarEvents={setCalendarEvents} />;
       case "postwait": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section="post" setCalendarEvents={setCalendarEvents} />;
       case "research": return <ResearchPage clients={clients} reels={reels} setReels={setReels} />;
       case "tasks": return <TasksPage clients={clients} reels={reels} setReels={setReels} users={activeUsers} onGoReels={goReels} onGoReelDetail={goReelDetail} onGoClient={goClientDetail} section={taskSection} setCalendarEvents={setCalendarEvents} />;
