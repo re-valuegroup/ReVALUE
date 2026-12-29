@@ -7446,6 +7446,11 @@ function AppInner() {
   const [pageHistory, setPageHistory] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [justRefreshed, setJustRefreshed] = useState(false);
+  // 新しいバージョンが配信された後も、既にこのページを開いたままの端末では古いコードが動き続けてしまう
+  // （スマホでタブを閉じずに長時間開きっぱなしにして使うスタッフが多いため、特に起きやすい）。
+  // 気づかないまま使い続けると、修正済みのはずの不具合が「まだ直っていない」ように見えてしまうので、
+  // 新しいバージョンが公開されたことを検知したら更新を促すバナーを出す。
+  const [updateAvailable, setUpdateAvailable] = useState(false);
 
   // 動画詳細で未保存の変更がある場合、ページ移動時に確認する
   const dirtyReelIds = useRef(new Set());
@@ -7516,6 +7521,39 @@ function AppInner() {
       setSession(sess);
     });
     return () => sub.subscription.unsubscribe();
+  }, []);
+
+  // 新しいバージョンが配信されていないかの定期チェック。
+  // Next.jsのビルドごとに内容が変わるJSファイル名（main-app-〇〇.js）を「今動いているバージョンの指紋」として
+  // 最初に記録しておき、サーバー側の最新のHTMLを時々取りに行って同じファイル名かどうかを比べる。
+  // 違っていれば、デプロイ済みの新しいコードがあるのにこの端末だけ開きっぱなしで古いコードのままになっている
+  // ということなので、更新を促すバナーを表示する（自動では再読み込みしない。入力中の内容を失わないため）。
+  useEffect(() => {
+    const getFingerprint = (html) => {
+      const m = html.match(/main-app-[a-zA-Z0-9]+\.js/);
+      return m ? m[0] : null;
+    };
+    const currentScript = Array.from(document.querySelectorAll("script[src]")).map(s => s.src).find(s => s.includes("main-app-"));
+    const currentFingerprint = currentScript ? (currentScript.match(/main-app-[a-zA-Z0-9]+\.js/) || [])[0] : null;
+    if (!currentFingerprint) return; // 取得できない環境では何もしない（誤検知を避ける）
+    const checkForUpdate = async () => {
+      try {
+        const html = await fetch("/", { cache: "no-store" }).then(r => r.text());
+        const latest = getFingerprint(html);
+        if (latest && latest !== currentFingerprint) setUpdateAvailable(true);
+      } catch (e) {
+        // 通信エラー時は何もしない（次回のチェックに委ねる）
+      }
+    };
+    const intervalId = setInterval(checkForUpdate, 5 * 60 * 1000);
+    const onVisible = () => { if (document.visibilityState === "visible") checkForUpdate(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, []);
 
   // ログイン後：全データ読み込み＋自分のプロフィール特定
@@ -7983,6 +8021,18 @@ function AppInner() {
             <div style={{ width: 20 }} />
           </div>
           <div className="p-4 md:p-8 max-w-6xl mx-auto">
+            {updateAvailable && (
+              <div className="rounded-xl p-3 mb-4 flex items-center justify-between gap-2" style={{ background: "#E7F3FA", border: "1px solid #9FD3E8" }}>
+                <p className="text-xs" style={{ color: "#0E6B8A" }}>新しいバージョンが利用可能です。更新すると最新の不具合修正が反映されます。</p>
+                <button
+                  onClick={() => { if (confirmLeaveIfDirty()) window.location.reload(); }}
+                  className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg text-white"
+                  style={{ background: "#0E90B8" }}
+                >
+                  更新する
+                </button>
+              </div>
+            )}
             {syncError && (
               <div className="rounded-xl p-3 mb-4 flex items-start justify-between gap-2" style={{ background: "#FCEBEB", border: "1px solid #F0A5A5" }}>
                 <p className="text-xs" style={{ color: "#A32D2D" }}>{syncError}</p>
