@@ -7493,8 +7493,20 @@ function AppInner() {
   // の形で、変更していない行は同じオブジェクト参照のまま返される実装になっているため、参照が変わっていない＝中身も
   // 変わっていない行として扱ってよい。
   const prevRows = useRef({ clients: new Map(), reels: new Map(), users: new Map(), finance: new Map(), payRates: new Map(), shootLogs: new Map(), directorLogs: new Map(), editorLogs: new Map(), snsLogs: new Map(), manualProjectLogs: new Map(), notificationSettings: new Map(), boardPosts: new Map(), calendarEvents: new Map(), reelDrafts: new Map() });
+  // loadAllData()が何らかの理由で重なって同時に走ってしまった場合でも、一番最後に呼ばれたものの
+  // 結果だけを反映するための通し番号（古い方の結果でprevRows/prevIdsを上書きしてしまうと、変更していない
+  // 他人の行まで「変更あり」と誤判定され、RLSで保存エラーになる不具合につながるため）。
+  const loadSeq = useRef(0);
 
   // 認証セッションの監視
+  // （注）onAuthStateChangeは、ログイン・ログアウトだけでなく、アクセストークンの自動更新時
+  // （例：スマホでアプリを一旦切り替えてブラウザに戻ってきた時など）にも発火し、その都度
+  // 新しいsessionオブジェクトを渡してくる。これをそのまま[session]の変化として扱うと、
+  // 同じ人がログインしたままなのに何度もloadAllData()が呼ばれ、後述の「変更した行だけを送信する」
+  // 判定に使っているprevRows/prevIdsを、複数のloadAllData()が同時並行で（後から終わった方が
+  // 先に終わった方を上書きする形で）書き換えてしまうことがある。その結果、実際には変更していない
+  // 他人の行まで「変更あり」と誤判定され、本人以外は書き込めないテーブル（pay_rates等）への
+  // 一括送信がRLSに弾かれて保存エラーが表示される不具合が起きていた。
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
@@ -7508,10 +7520,20 @@ function AppInner() {
 
   // ログイン後：全データ読み込み＋自分のプロフィール特定
   const loadAllData = async () => {
+    // 同じ端末・ブラウザで別のスタッフにログインし直した場合（ログアウト→別の人がログイン、など）に、
+    // 前の人が使っていた時の保存エラー表示がそのまま次の人の画面にも残ってしまわないよう、
+    // データの読み込みを始めるタイミングで一旦クリアする（本人には無関係のテーブル名のエラーが
+    // 表示され、原因が分かりにくくなるのを防ぐ）。
+    setSyncError("");
+    const mySeq = ++loadSeq.current;
     try {
       const [u, c, r, f, pr, sl, dl, el, sn, mp, ns, b, ev, rd] = await Promise.all([
         fetchAll("profiles"), fetchAll("clients"), fetchAll("reels"), fetchAll("finance", "client_id"), fetchAll("pay_rates", "year_month"), fetchAll("shoot_logs"), fetchAll("director_logs"), fetchAll("editor_logs"), fetchAll("sns_logs"), fetchAll("manual_project_logs"), fetchAll("notification_settings"), fetchAll("board_posts"), fetchAll("calendar_events"), fetchAll("reel_drafts"),
       ]);
+      // この間に、より新しいloadAllData()の呼び出しが始まっていた場合、この（古い方の）結果は
+      // 一切反映しない（state・prevRows/prevIdsのどちらも書き換えない）。中途半端に反映すると、
+      // 新しい方の読み込み結果とprevRows/prevIdsの対応がずれてしまうため。
+      if (mySeq !== loadSeq.current) return;
       const normalizedReels = r.map(normalizeReel);
       setUsers(u);
       setClients(c);
@@ -7567,10 +7589,15 @@ function AppInner() {
     }
   };
 
+  // ログインしているユーザー自身（session.user.id）が変わった時だけ読み込み直す。
+  // session自体（アクセストークンの中身）は自動更新のたびに別オブジェクトとして渡されてくるが、
+  // 同じ人のままトークンが更新されただけの場合にまでloadAllData()を呼び直すと、前述の
+  // 「複数のloadAllData()が同時並行で走ってprevRows/prevIdsを壊す」不具合につながるため、
+  // ここでは意図的にsession.user.idだけを依存配列に入れている。
   useEffect(() => {
     if (session) loadAllData();
     else { setDataLoaded(false); setCurrentUser(null); }
-  }, [session]);
+  }, [session?.user?.id]);
 
   const refreshData = async () => {
     setRefreshing(true);
@@ -7693,7 +7720,7 @@ function AppInner() {
     const now = new Date().toISOString();
     setReelDrafts(prev => [...prev, ...drafts.map(d => ({ id: uid("reeldraft"), createdAt: now, createdBy: currentUser?.id || null, ...d }))]);
   };
-  const logout = async () => { await supabase.auth.signOut(); setPage("dashboard"); };
+  const logout = async () => { await supabase.auth.signOut(); setPage("dashboard"); setSyncError(""); };
 
   const [impersonating, setImpersonating] = useState(false);
   const [impersonateError, setImpersonateError] = useState("");
